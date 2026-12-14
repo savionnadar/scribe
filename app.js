@@ -1,0 +1,1086 @@
+(() => {
+  const $ = id => document.getElementById(id);
+  const all = sel => document.querySelectorAll(sel);
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+  const make = (tag, props = {}, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids); return el; };
+
+  const FILTERS = [['all', 'All tasks'], ['today', 'Due today'], ['upcoming', 'Upcoming'], ['someday', 'Someday'], ['high', 'High priority'], ['done', 'Completed']];
+
+  let data = Store.load() ?? welcome();
+  for (const n of data.notes) if (n.title === 'Welcome to Margin') n.title = 'Welcome to Scribe';
+  let view = Store.getPref('view', 'notes') === 'todos' ? 'todos' : 'notes';
+  let currentId = Store.getPref('note', '');
+  let todoFilter = Store.getPref('filter', 'all');
+  if (!FILTERS.some(f => f[0] === todoFilter)) todoFilter = 'all';
+  let tag = '', query = '', saveTimer = null, undoFn = null, toastTimer = null;
+
+  const alive = kind => data[kind].filter(x => !x.deleted && !x.gone);
+  const note = () => alive('notes').find(n => n.id === currentId);
+  const touch = (item, changes = {}) => Object.assign(item, changes, { changed: Date.now() });
+  const isBlank = n => !n.title.trim() && !n.body.trim() && !n.pinned;
+
+  /* ---------- tags: a colour and an importance for each name ---------- */
+  const COLOURS = ['Blue', 'Orange', 'Aqua', 'Yellow', 'Magenta', 'Green', 'Violet', 'Red'];
+  const WEIGHTS = { 1: 'Low', 2: 'Normal', 3: 'High' };
+  const cleanTag = v => v.trim().replace(/^#+/, '').replace(/,+$/, '').toLowerCase().slice(0, 30);
+
+  const PRESETS = { personal: [4, 2], work: [0, 3] };   // colour, default priority
+
+  function tagInfo(name) {
+    let t = data.tags.find(x => x.id === name);
+    if (t?.gone) touch(t, { gone: false });
+    if (!t) {
+      const used = COLOURS.map((_, i) => data.tags.filter(x => x.color === i).length);
+      const [color, weight] = PRESETS[name] ?? [used.indexOf(Math.min(...used)), 2];
+      t = { id: name, color, weight, updated: 0, changed: 0, deleted: 0, gone: false };
+      data.tags.push(t);
+    }
+    return t;
+  }
+  const tagNames = () => [...new Set([...alive('notes'), ...alive('todos')].flatMap(x => x.tags))].sort();
+  const dot = name => make('span', { className: 'dot c' + tagInfo(name).color });
+  const allTags = () => [...new Set([...Object.keys(PRESETS), ...tagNames(), ...data.tags.filter(t => !t.gone).map(t => t.id)])];
+  const chip = (name, extra = {}) => make('button', { type: 'button', ...extra, className: 'chip tag c' + tagInfo(name).color + (extra.className ? ' ' + extra.className : '') }, dot(name), name);
+  const tagPriority = t => t.tags.length ? Math.max(...t.tags.map(n => tagInfo(n).weight)) : 2;
+  const priorityOf = t => t.priority || tagPriority(t);
+  const editor = createEditor($('editor'), md => edit({ body: md }));
+
+  function welcome() {
+    const now = Date.now();
+    return {
+      notes: [{
+        id: uid(), title: 'Welcome to Scribe', tags: ['guide'], pinned: true, mode: 'rich', updated: now, changed: now,
+        body: [
+          'A quiet place to write. Everything saves as you type.',
+          '## Shortcuts',
+          'Type these at the start of a line, then a space:',
+          '- `#`, `##`, `###` for headings',
+          '- `-` for a list and `1.` for numbers',
+          '- `[]` for a checklist and `>` for a quote',
+          '- `/` for a menu of everything, `Tab` to indent a list',
+          '## Try it',
+          '- [x] Open this note',
+          '- [ ] Tick this box',
+          '- [ ] Write **bold**, *italic* or `code`',
+          '> Delete this note whenever you like.'
+        ].join('\n')
+      }],
+      tags: [],
+      todos: [{ id: uid(), text: 'Example task: tick me off', tags: [], time: '', reminded: today() + ' 09:00', done: false, priority: 0, subs: [], due: today(), repeat: '', order: now, updated: now, changed: now }]
+    };
+  }
+
+  /* ---------- saving ---------- */
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    const ok = Store.save(data);
+    $('status').textContent = ok ? 'Saved' : 'Not saved: browser storage is blocked or full. Use Backup.';
+  }
+  function saveSoon() {
+    $('status').textContent = 'Saving…';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 300);
+  }
+  addEventListener('pagehide', () => { if (saveTimer) save(); });
+  addEventListener('storage', e => {          // another tab changed the data
+    if (e.key !== Store.KEY) return;
+    const incoming = Store.load();
+    if (!incoming) return;
+    const before = note() && { ...note() };
+    if (!Store.merge(data, incoming)) return;
+    const n = note();
+    if (!n) return refresh();
+    // Only redraw the open note if it really changed, and keep the cursor where it was.
+    if (n.title !== before.title) $('title').value = n.title;
+    if (n.body !== before.body) { $('plain').value = n.body; if (n.mode === 'rich') editor.load(n.body, true); }
+    if (n.mode !== before.mode) openNote(n.id);
+    renderNoteMeta(); renderList(); renderTodos();
+  });
+
+  function edit(changes) {
+    const n = note();
+    if (!n) return;
+    touch(n, { ...changes, updated: Date.now() });
+    saveSoon();
+    renderList();
+    renderCount();
+  }
+
+  /* ---------- sidebar ---------- */
+  const plainWords = n => n.body.replace(/^(#{1,3} |[-*] \[[ xX]\] |[-*] |\d+\. |> ?|```.*)/gm, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\\(.)|[*`~]/g, '$1').replace(/\s+/g, ' ').trim();
+  const preview = n => plainWords(n).slice(0, 80);
+
+  function renderList() {
+    const list = $('list');
+    list.textContent = '';
+    const binned = [...data.notes, ...data.todos].filter(x => x.deleted && !x.gone).length;
+    $('trashBtn').textContent = 'Recently deleted' + (binned ? ` (${binned})` : '');
+    const tags = [...new Set(alive(view).flatMap(x => x.tags))].sort();   // only tags used in this view
+    if (tag && !tags.includes(tag)) tag = '';
+    $('tagFilter').replaceChildren(...tags.map(t => chip(t, {
+      className: t === tag ? 'on' : '', ariaPressed: String(t === tag),
+      onclick: () => { tag = tag === t ? '' : t; renderList(); renderTodos(); }
+    })));
+    $('editTags').hidden = false;
+
+    if (view === 'todos') {
+      for (const [key, label] of FILTERS) {
+        list.append(make('button', {
+          type: 'button', className: 'item nav' + (key === todoFilter ? ' on' : ''),
+          onclick: () => { todoFilter = key; Store.setPref('filter', key); renderList(); renderTodos(); show(true); }
+        }, make('span', { textContent: label }), make('span', { textContent: alive('todos').filter(t => matches(t, key)).length })));
+      }
+      return;
+    }
+
+    const found = alive('notes')
+      .filter(n => (!tag || n.tags.includes(tag)) && `${n.title} ${n.body} ${n.tags.join(' ')}`.toLowerCase().includes(query))
+      .sort((a, b) => b.updated - a.updated);
+    const groups = [['Pinned', found.filter(n => n.pinned)], ['Notes', found.filter(n => !n.pinned)]];
+    for (const [label, notes] of groups) {
+      if (!notes.length) continue;
+      list.append(make('h3', { textContent: label }));
+      for (const n of notes) {
+        list.append(make('button', { type: 'button', className: 'item' + (n.id === currentId ? ' on' : ''), onclick: () => { openNote(n.id); show(true); } },
+          make('strong', {}, ...n.tags.map(dot), n.title || 'Untitled'),
+          make('span', { textContent: preview(n) || 'Empty note' })));
+      }
+    }
+    if (!found.length) list.append(make('p', { className: 'none', textContent: query || tag ? 'Nothing matches that.' : 'No pages yet. Start one above.' }));
+  }
+
+  /* ---------- note ---------- */
+  function openNote(id) {
+    const n = alive('notes').find(x => x.id === id);
+    if (n && n.id !== currentId) {
+      const left = note();
+      if (left && isBlank(left)) touch(left, { gone: true });   // don't keep empty pages
+      $('tagInput').value = '';
+      enterSheet();
+    }
+    currentId = n ? n.id : '';
+    if (n) {
+      Store.setPref('note', n.id);
+      $('title').value = n.title;
+      $('plain').value = n.body;
+      if (n.mode === 'rich') editor.load(n.body);
+      renderNoteMeta();
+    }
+    $('linkbar').hidden = $('linkchip').hidden = $('taskchip').hidden = $('slash').hidden = true;
+    $('toolbar').classList.remove('open');
+    renderList();
+    showPanes();
+  }
+
+  function enterSheet() {
+    const sheet = document.querySelector('#noteView .sheet');
+    sheet.classList.remove('enter');
+    void sheet.offsetWidth;   // restart the animation
+    sheet.classList.add('enter');
+  }
+
+  function renderNoteMeta() {
+    const n = note();
+    const plain = n.mode === 'plain';
+    $('editor').hidden = plain;
+    $('toolbar').hidden = plain;
+    $('plain').hidden = !plain;
+    $('modeBtn').textContent = plain ? 'Rich text' : 'Plain text';
+    $('pinBtn').textContent = n.pinned ? 'Unpin' : 'Pin';
+    $('noteTags').replaceChildren(...n.tags.map(t => make('span', { className: 'pair' },
+      chip(t, { title: 'Change tags', onclick: () => openTags(n) }),
+      make('button', { type: 'button', className: 'ghost x', textContent: '×', ariaLabel: 'Remove tag ' + t,
+        onclick: () => { edit({ tags: n.tags.filter(x => x !== t) }); renderNoteMeta(); } }))));
+    renderCount();
+  }
+
+  function renderCount() {
+    const n = note();
+    if (!n) return;
+    const text = plainWords(n);
+    const words = text ? text.split(' ').length : 0;
+    const when = new Date(n.updated).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    $('count').textContent = `${words} ${words === 1 ? 'word' : 'words'} · edited ${when}`;
+  }
+
+  function newNote() {
+    let n = alive('notes').find(isBlank);
+    if (!n) {
+      const now = Date.now();
+      n = { id: uid(), title: '', body: '', tags: [], pinned: false, mode: Store.getPref('mode', 'rich'), updated: now, changed: now, deleted: 0, gone: false };
+      data.notes.push(n);
+    }
+    touch(n, { tags: tag ? [tag] : [], updated: Date.now() });
+    query = $('search').value = '';
+    save();
+    openNote(n.id);
+    show(true);
+    $('title').focus();
+  }
+
+  /* ---------- to-dos ---------- */
+  function matches(t, filter) {
+    if (tag && !t.tags.includes(tag)) return false;
+    if (query && !`${t.text} ${t.tags.join(' ')}`.toLowerCase().includes(query)) return false;
+    if (filter === 'done') return t.done;
+    if (filter === 'today') return !t.done && t.due && t.due <= today();
+    if (filter === 'upcoming') return !t.done && t.due > today();
+    if (filter === 'someday') return !t.done && !t.due;
+    if (filter === 'high') return !t.done && priorityOf(t) === 3;
+    return true;
+  }
+
+  function changeTodo(t, changes) {
+    if ('done' in changes) changes.completed = changes.done ? Date.now() : 0;
+    touch(t, changes);
+    if (changes.done && t.repeat) scheduleNext(t);
+    save(); renderList(); renderTodos();
+  }
+
+  const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  /* The first date after both the old due date and today. */
+  function nextDue(t) {
+    const base = new Date((t.due || today()) + 'T12:00');
+    const day = t.day || base.getDate();
+    for (let i = 1; ; i++) {
+      let d = new Date(base);
+      if (t.repeat === 'monthly') {
+        const last = new Date(base.getFullYear(), base.getMonth() + i + 1, 0).getDate();
+        d = new Date(base.getFullYear(), base.getMonth() + i, Math.min(day, last), 12);
+      } else d.setDate(d.getDate() + i * (t.repeat === 'weekly' ? 7 : 1));
+      if (iso(d) > today()) return { due: iso(d), day };
+    }
+  }
+
+  function scheduleNext(t) {
+    const series = t.series || t.id;
+    const { due, day } = nextDue(t);
+    if (alive('todos').some(x => x.series === series && !x.done)) return;
+    const now = Date.now();
+    data.todos.push({ ...t, id: series + '@' + due + '-' + now.toString(36), series, due, day, done: false, completed: 0, subs: t.subs.map(s => ({ ...s, done: false })), updated: now, changed: now });
+  }
+
+  function saveOrder() {
+    const ids = [...$('todos').querySelectorAll('li[data-id]')].map(li => li.dataset.id);
+    const items = ids.map(id => data.todos.find(t => t.id === id));
+    const slots = items.map(t => t.order).sort((a, b) => a - b);
+    items.forEach((t, i) => { if (t.order !== slots[i]) touch(t, { order: slots[i] }); });
+    save(); renderTodos();
+  }
+
+  const compare = (a, b) => a.done - b.done
+    || (a.due || '9999').localeCompare(b.due || '9999')
+    || (a.time || '99').localeCompare(b.time || '99')   // timed tasks first, in clock order
+    || (a.time ? 0 : priorityOf(b) - priorityOf(a))
+    || a.order - b.order;
+  // Tasks that tie on everything above can be dragged into any order.
+  const groupOf = t => (t.time ? t.id : `${t.done}|${t.due}|${priorityOf(t)}`);
+
+  function makeGrip(t) {
+    const grip = make('button', { type: 'button', className: 'grip', textContent: '⠿', title: 'Drag, or use the arrow keys', ariaLabel: 'Move task: ' + t.text });
+    const peers = li => [...$('todos').querySelectorAll('li[data-id]')].filter(x => x !== li && x.dataset.group === li.dataset.group);
+    grip.onkeydown = e => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      const li = grip.closest('li');
+      const other = e.key === 'ArrowUp' ? li.previousElementSibling : li.nextElementSibling;
+      if (!other || other.dataset.group !== li.dataset.group) return;
+      e.key === 'ArrowUp' ? other.before(li) : other.after(li);
+      saveOrder();
+      $('todos').querySelector(`[data-id="${CSS.escape(t.id)}"] .grip`)?.focus();
+    };
+    grip.onpointerdown = e => {
+      e.preventDefault();
+      const li = grip.closest('li');
+      li.classList.add('dragging');
+      const move = ev => {
+        const others = peers(li);
+        const after = others.find(x => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+        if (after) after.before(li); else others.at(-1)?.after(li);
+      };
+      const up = () => {
+        removeEventListener('pointermove', move);
+        removeEventListener('pointerup', up);
+        removeEventListener('pointercancel', up);
+        saveOrder();
+      };
+      addEventListener('pointermove', move);
+      addEventListener('pointerup', up);
+      addEventListener('pointercancel', up);
+    };
+    return grip;
+  }
+
+  const dayOf = time => iso(new Date(time));
+
+  /* What one day asked of you: everything finished that day, plus what was due and still open. */
+  function dayTasks(date, only = tag) {
+    const isToday = date === today();
+    return data.todos.filter(t => {
+      if (t.gone || (only && !t.tags.includes(only))) return false;
+      if (t.done && dayOf(t.completed) === date) return true;   // cleared tasks still count
+      if (t.deleted || !t.due) return false;
+      const finishedLater = t.done && dayOf(t.completed) > date;
+      return isToday ? !t.done && t.due <= date : t.due === date && (!t.done || finishedLater);
+    });
+  }
+  const points = list => list.reduce((n, t) => n + priorityOf(t), 0);
+  const finishedOn = (list, date) => list.filter(t => t.done && dayOf(t.completed) === date);
+
+  function renderWeek() {
+    const days = [...Array(7)].map((_, i) => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - 6 + i); return d; });
+    const stats = days.map(d => { const list = dayTasks(iso(d)); return { d, all: points(list), done: points(finishedOn(list, iso(d))) }; });
+    const max = Math.max(6, ...stats.map(s => s.all));
+    $('week').replaceChildren(...stats.map((s, i) => {
+      const name = i === 6 ? 'Today' : s.d.toLocaleDateString(undefined, { weekday: 'short' });
+      const track = make('span', { className: 'col-track' });
+      track.style.height = s.all / max * 100 + '%';
+      const fill = make('i');
+      fill.style.height = (s.all ? s.done / s.all * 100 : 0) + '%';
+      track.append(fill);
+      const text = s.all ? `${s.done}/${s.all}` : '·';
+      return make('li', { className: i === 6 ? 'now' : '', title: `${name}: ${s.done} of ${s.all} points` },
+        make('span', { className: 'val', textContent: text }), make('span', { className: 'col' }, track), make('span', { className: 'day', textContent: name }));
+    }));
+  }
+
+  /* Days in a row with everything finished. Days with nothing due don't break it. */
+  function streak() {
+    let run = 0;
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    for (let i = 0; i < 365; i++, d.setDate(d.getDate() - 1)) {
+      const date = iso(d);
+      const list = dayTasks(date, '');
+      if (!list.length) continue;
+      if (finishedOn(list, date).length === list.length) run++;
+      else if (i) break;   // today still has time
+    }
+    return run;
+  }
+
+  function renderProgress() {
+    const run = streak();
+    $('streak').textContent = run ? `${run}-day streak of clearing your list` : 'Finish today’s list to start a streak.';
+    const date = today();
+    const tasks = dayTasks(date);
+    const done = finishedOn(tasks, date);
+    const percent = tasks.length ? Math.round(points(done) / points(tasks) * 100) : 0;
+    $('percent').textContent = percent + '%';
+    $('progressText').textContent = tasks.length
+      ? `${done.length} of ${tasks.length} tasks · ${points(done)} of ${points(tasks)} points` + (tag ? ` in ${tag}` : '')
+      : 'Nothing on today’s page yet.';
+    $('overall').firstElementChild.style.width = percent + '%';   // same element each time, so it glides
+    $('overall').setAttribute('aria-valuenow', percent);
+    renderWeek();
+
+    const groups = allTags().map(name => [name, tasks.filter(t => t.tags.includes(name))]).filter(g => g[1].length);
+    const untagged = tasks.filter(t => !t.tags.length);
+    if (groups.length && untagged.length) groups.push(['', untagged]);
+    groups.sort((a, b) => (b[0] ? tagInfo(b[0]).weight : 0) - (a[0] ? tagInfo(a[0]).weight : 0));
+    $('tagProgress').hidden = !groups.length;
+    $('tagProgress').replaceChildren(...groups.map(([name, list]) => {
+      const finished = list.filter(t => t.done).length;
+      const fill = make('i');
+      fill.style.width = finished / list.length * 100 + '%';
+      return make('li', { className: name ? 'c' + tagInfo(name).color : 'plain-tag', title: `${name || 'Untagged'}: ${finished} of ${list.length} done` },
+        make('span', { className: 'label' }, make('span', { className: 'dot' }), name || 'untagged'),
+        make('span', { className: 'weight', textContent: name ? WEIGHTS[tagInfo(name).weight] : '' }),
+        make('span', { className: 'meter' }, fill),
+        make('span', { className: 'num', textContent: `${finished}/${list.length}` }));
+    }));
+  }
+
+  /* ---------- tag dialog, for all tags or for one task ---------- */
+  let tagTarget = null;
+
+  function openTags(task = null) {
+    tagTarget = task;
+    const isNote = task?.body !== undefined;
+    $('tagsTitle').textContent = !task ? 'Tags' : isNote ? 'Note tags' : 'Task tags';
+    $('tagsHint').textContent = task ? 'Tick the tags for “' + (task.text || task.title || 'Untitled') + '”. Colour and default priority apply everywhere.' : 'Ready-made and your own. Pick a colour and a default priority.';
+    $('newTag').value = '';
+    renderTagRows();
+    $('tagsDialog').showModal();
+  }
+
+  /* Rename a tag, or delete it when there is no new name. Notes and tasks themselves stay. */
+  function replaceTag(from, to) {
+    if (to === from || (!to && from in PRESETS)) return;
+    const old = tagInfo(from);
+    if (to && !data.tags.some(x => x.id === to && !x.gone)) touch(tagInfo(to), { color: old.color, weight: old.weight });
+    for (const x of [...data.notes, ...data.todos]) {
+      if (x.tags.includes(from)) touch(x, { tags: [...new Set(x.tags.map(n => (n === from ? to : n)).filter(Boolean))] });
+    }
+    touch(old, { gone: true });
+    if (picked.delete(from) && to) picked.add(to);
+    if (tag === from) tag = to;
+  }
+
+  function retag() {
+    save(); renderList(); renderTodos();
+    if (note()) renderNoteMeta();
+    renderTagRows();
+  }
+
+  function renderTagRows() {
+    const names = allTags();
+    $('tagRows').replaceChildren(...names.map(name => {
+      const info = tagInfo(name);
+      const label = make('label', { className: 'tag-name' });
+      if (tagTarget) label.append(make('input', { type: 'checkbox', checked: tagTarget.tags.includes(name), onchange: e => {
+        touch(tagTarget, { tags: e.target.checked ? [...tagTarget.tags, name] : tagTarget.tags.filter(x => x !== name) });
+        retag();
+      } }));
+      if (name in PRESETS) label.append(name);
+      else label.append(make('input', { className: 'rename', value: name, ariaLabel: 'Rename ' + name,
+        onchange: e => { replaceTag(name, cleanTag(e.target.value)); retag(); },
+        onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } } }));
+      const weight = make('select', { ariaLabel: 'Default priority for ' + name, onchange: e => { touch(info, { weight: Number(e.target.value) }); retag(); } },
+        ...Object.entries(WEIGHTS).map(([value, text]) => make('option', { value, textContent: text, selected: info.weight === Number(value) })));
+      const swatches = make('div', { className: 'swatches' }, ...COLOURS.map((colour, i) => make('button', {
+        type: 'button', className: 'swatch c' + i, title: colour, ariaLabel: `${colour} for ${name}`, ariaPressed: String(info.color === i),
+        onclick: () => { touch(info, { color: i }); retag(); }
+      })));
+      const drop = name in PRESETS ? '' : make('button', { type: 'button', className: 'ghost danger', textContent: 'Delete', onclick: e => {
+        const button = e.currentTarget;
+        if (!button.dataset.sure) { button.dataset.sure = '1'; button.textContent = 'Remove everywhere?'; return; }
+        replaceTag(name, '');
+        retag();
+      } });
+      return make('li', {}, label, weight, drop, swatches);
+    }));
+    if (!names.length) $('tagRows').append(make('li', { textContent: 'No tags yet. Add one below.' }));
+  }
+
+  const picked = new Set();
+  function renderPicker() {
+    $('pickRow').replaceChildren(...allTags().map(name => chip(name, {
+      className: picked.has(name) ? 'on' : '', ariaPressed: String(picked.has(name)),
+      onclick: () => { picked.has(name) ? picked.delete(name) : picked.add(name); renderPicker(); }
+    })));
+  }
+
+  /* ---------- reminders ---------- */
+  const dueAt = t => new Date(`${t.due}T${t.time || '09:00'}`);
+  const stamp = t => `${t.due} ${t.time || '09:00'}`;
+  let ringing = [];
+
+  async function systemNotify(title, body) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const options = { body, icon: 'icon-192.png', tag: 'scribe-' + body };
+    try {
+      const worker = await navigator.serviceWorker?.getRegistration();
+      if (worker?.active) await worker.showNotification(title, options);
+      else new Notification(title, options);
+    } catch {}
+  }
+
+  function checkReminders() {
+    const due = alive('todos').filter(t => !t.done && t.due && t.reminded !== stamp(t) && dueAt(t) <= new Date());
+    if (!due.length) return;
+    due.forEach(t => touch(t, { reminded: stamp(t) }));
+    save();
+    ringing = [...ringing, ...due.map(t => t.id)];
+    drawReminders();
+    systemNotify('Scribe reminder', due.length === 1 ? due[0].text : `${due.length} tasks are due: ${due.map(t => t.text).join(', ')}`);
+  }
+
+  function drawReminders() {
+    const tasks = alive('todos').filter(t => ringing.includes(t.id) && !t.done);
+    $('reminders').hidden = !tasks.length;
+    $('reminders').replaceChildren(make('strong', { textContent: 'Reminder' }),
+      ...tasks.slice(0, 4).map(t => make('p', { textContent: t.text })),
+      make('p', { className: 'muted', textContent: tasks.length > 4 ? `and ${tasks.length - 4} more` : '' }),
+      make('div', { className: 'row' },
+        make('button', { type: 'button', className: 'primary', textContent: 'Show tasks', onclick: () => { ringing = []; drawReminders(); tag = ''; todoFilter = 'today'; setView('todos'); show(true); } }),
+        make('button', { type: 'button', className: 'ghost', textContent: 'Dismiss', onclick: () => { ringing = []; drawReminders(); } })));
+  }
+
+  function notifyStatus() {
+    const state = 'Notification' in window ? Notification.permission : 'unsupported';
+    $('notifyBtn').hidden = state === 'granted' || state === 'unsupported';
+    $('notifyState').textContent = state === 'granted' ? 'Notifications are on while Scribe is open. No time set means 9:00.'
+      : state === 'denied' ? 'Notifications are blocked here. Reminders still show inside Scribe.'
+      : 'Reminders appear while Scribe is open. No time set means 9:00.';
+  }
+
+  /* A calendar file rings even when Scribe is closed. */
+  function toCalendar(t) {
+    const when = t.due.replaceAll('-', '') + 'T' + (t.time || '09:00').replace(':', '') + '00';
+    const text = t.text.replace(/[\\;,]/g, '\\$&');
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Scribe//EN', 'BEGIN:VEVENT', `UID:${t.id}@scribe`,
+      'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''), 'DTSTART:' + when, 'DURATION:PT15M', 'SUMMARY:' + text,
+      ...(t.repeat ? ['RRULE:FREQ=' + t.repeat.toUpperCase()] : []),
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + text, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'];
+    const url = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/calendar' }));
+    const a = make('a', { href: url, download: 'scribe-reminder.ics' });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function makeDue(t, late, due) {
+    const button = make('button', { type: 'button', className: 'ghost due' + (late ? ' late' : ''), title: 'Change date',
+      textContent: due ? (late ? 'Overdue · ' + due : due) + (t.time ? ' ' + t.time : '') : 'Someday' });
+    button.onclick = () => {
+      const input = make('input', { type: 'date', value: t.due, ariaLabel: 'Due date' });
+      const apply = () => changeTodo(t, { due: input.value, day: 0, ...(input.value ? {} : { time: '', repeat: '' }) });
+      input.onchange = apply;
+      input.onblur = () => { if (input.isConnected) renderTodos(); };
+      input.onkeydown = e => { if (e.key === 'Enter') apply(); if (e.key === 'Escape') renderTodos(); };
+      button.replaceWith(input);
+      input.focus();
+    };
+    return button;
+  }
+
+  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let stepFor = '';   // the task whose "add step" box is open
+
+  function fit(area) { area.style.height = 'auto'; area.style.height = area.scrollHeight + 'px'; }
+
+  function makePriority(t) {
+    const level = priorityOf(t);
+    const circle = make('span', { className: 'circle', ariaHidden: 'true' });
+    const button = make('button', { type: 'button', className: 'prio p' + level,
+      title: `Priority: ${WEIGHTS[level]}${t.priority ? '' : ' (from tags)'}. Click to change.`, ariaLabel: `Priority ${WEIGHTS[level]} for ${t.text}. Change` },
+      circle, make('span', { textContent: WEIGHTS[level] }));
+    button.onclick = () => {
+      const next = { 3: 2, 2: 1, 1: 3 }[level];
+      changeTodo(t, { priority: next === tagPriority(t) ? 0 : next });   // matching the tags follows them again
+    };
+    return button;
+  }
+
+  function makeSteps(t) {
+    const set = subs => changeTodo(t, { subs });
+    const list = make('ul', { className: 'steps' }, ...t.subs.map(s => make('li', {},
+      make('input', { type: 'checkbox', checked: s.done, ariaLabel: 'Step done: ' + s.text,
+        onchange: e => set(t.subs.map(x => (x.id === s.id ? { ...x, done: e.target.checked } : x))) }),
+      make('span', { className: s.done ? 'struck' : '', textContent: s.text }),
+      make('button', { type: 'button', className: 'ghost', textContent: '×', ariaLabel: 'Remove step ' + s.text, onclick: () => set(t.subs.filter(x => x.id !== s.id)) }))));
+    if (stepFor === t.id) {
+      const input = make('input', { className: 'step-input', placeholder: 'Next step, then Enter', ariaLabel: 'New step' });
+      input.onkeydown = e => {
+        if (e.key === 'Escape') { stepFor = ''; renderTodos(); }
+        if (e.key !== 'Enter' || !input.value.trim()) return;
+        e.preventDefault();
+        set([...t.subs, { id: uid(), text: input.value.trim(), done: false }]);
+        $('todos').querySelector('.step-input')?.focus();
+      };
+      input.onblur = () => { if (input.isConnected && !input.value) { stepFor = ''; input.closest('li').remove(); } };
+      list.append(make('li', {}, input));
+    }
+    return list;
+  }
+
+  function makeSnooze(t) {
+    const later = days => { const d = new Date(); d.setDate(d.getDate() + days); return iso(d); };
+    const select = make('select', { className: 'snooze', ariaLabel: 'Move overdue task: ' + t.text,
+      onchange: e => changeTodo(t, { due: later(Number(e.target.value)), day: 0 }) },
+      make('option', { value: '', textContent: 'Move to…', selected: true, disabled: true }),
+      make('option', { value: '0', textContent: 'Today' }),
+      make('option', { value: '1', textContent: 'Tomorrow' }),
+      make('option', { value: '7', textContent: 'Next week' }));
+    return select;
+  }
+
+  function renderTodos() {
+    renderProgress();
+    renderPicker();
+    $('todoTitle').textContent = FILTERS.find(f => f[0] === todoFilter)[1];
+    const tasks = alive('todos');
+    const open = tasks.filter(t => !t.done).length;
+    $('todoCount').textContent = `${open} to do · ${tasks.length - open} done`;
+    const shown = tasks.filter(t => matches(t, todoFilter)).sort(compare);
+    const sizes = {};
+    shown.forEach(t => { sizes[groupOf(t)] = (sizes[groupOf(t)] || 0) + 1; });
+    const scrolled = $('todos').scrollTop;
+    $('todos').replaceChildren(...shown.map(t => {
+      const box = make('input', { type: 'checkbox', checked: t.done, ariaLabel: 'Done: ' + t.text });
+      box.onchange = () => {   // let the tick play before the list re-sorts
+        const done = box.checked;
+        box.closest('li').classList.toggle('done', done);
+        setTimeout(() => changeTodo(t, { done }), reduced() ? 0 : 320);
+      };
+      const text = make('textarea', { className: 'text', rows: 1, value: t.text, ariaLabel: 'Edit task' });
+      text.oninput = () => fit(text);
+      text.onchange = () => changeTodo(t, { text: text.value.replace(/\s+/g, ' ').trim() || t.text });
+      text.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); text.blur(); } };
+      const due = t.due ? new Date(t.due + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
+      const late = !t.done && t.due && t.due < today();
+      const meta = make('div', { className: 'meta' },
+        makeDue(t, late, due),
+        ...(late ? [makeSnooze(t)] : []),
+        ...t.tags.map(n => chip(n, { onclick: () => openTags(t) })),
+        make('button', { type: 'button', className: 'ghost', textContent: '+ tag', onclick: () => openTags(t) }),
+        make('button', { type: 'button', className: 'ghost', textContent: t.subs.length ? `${t.subs.filter(s => s.done).length}/${t.subs.length} steps +` : '+ step',
+          onclick: () => { stepFor = t.id; renderTodos(); $('todos').querySelector('.step-input')?.focus(); } }),
+        ...(t.repeat ? [make('span', { className: 'repeat', textContent: '↻ ' + t.repeat })] : []),
+        ...(t.due && !t.done ? [make('button', { type: 'button', className: 'ghost', textContent: '+ Calendar', title: 'Save a calendar reminder', onclick: () => toCalendar(t) })] : []));
+      const grip = makeGrip(t);
+      if (sizes[groupOf(t)] < 2) grip.classList.add('idle');
+      const li = make('li', { className: t.done ? 'done' : '' }, grip, box,
+        make('div', { className: 'main-col' }, text, meta, makeSteps(t)),
+        makePriority(t),
+        make('button', { type: 'button', className: 'ghost danger del', textContent: '×', ariaLabel: 'Delete task', onclick: () => remove([t], 'Task deleted') }));
+      li.dataset.id = t.id;
+      li.dataset.group = groupOf(t);
+      return li;
+    }));
+    if (!shown.length) $('todos').append(make('li', { className: 'none', textContent: query || tag ? 'Nothing matches that.' : 'All clear. Enjoy your tea.' }));
+    $('todos').querySelectorAll('textarea').forEach(fit);
+    $('todos').scrollTop = scrolled;
+  }
+
+  /* ---------- dates typed in words, read from the end of the task ---------- */
+  function readWhen(input) {
+    let text = input.trim(), due = '', time = '', match;
+    const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
+    const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    const month = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
+    const take = pattern => {
+      match = text.match(new RegExp('(?:^|\\s+)(?:(?:due|on|by)\\s+)?(?:' + pattern + ')$', 'i'));
+      if (match) text = text.slice(0, match.index);
+      return match;
+    };
+    const dated = (d, m) => {
+      const now = new Date(), when = new Date(now.getFullYear(), m, d, 12);
+      if (when.getDate() !== d) return '';
+      if (iso(when) < today()) when.setFullYear(when.getFullYear() + 1);
+      return iso(when);
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      if (!time && take('(?:at\\s+)?(\\d{1,2})(?::([0-5]\\d))?\\s*(am|pm)')) {
+        const h = Number(match[1]);
+        if (h >= 1 && h <= 12) time = String(h % 12 + (match[3].toLowerCase() === 'pm' ? 12 : 0)).padStart(2, '0') + ':' + (match[2] || '00');
+        else text = input.trim();
+      } else if (!time && take('(?:at\\s+)?([01]?\\d|2[0-3]):([0-5]\\d)')) time = match[1].padStart(2, '0') + ':' + match[2];
+      if (due) continue;
+      if (take('today|tonight')) due = today();
+      else if (take('tomorrow|tmrw')) due = day(1);
+      else if (take('next week')) due = day(7);
+      else if (take('in (\\d{1,3}) (day|week)s?')) due = day(Number(match[1]) * (match[2].toLowerCase() === 'week' ? 7 : 1));
+      else if (take('(?:next |this )?(' + DAYS.join('|') + ')')) due = day((DAYS.indexOf(match[1].toLowerCase()) - new Date().getDay() + 7) % 7 || 7);
+      else if (take('(\\d{1,2})(?:st|nd|rd|th)? ' + month)) due = dated(Number(match[1]), MONTHS.indexOf(match[2].toLowerCase()));
+      else if (take(month + ' (\\d{1,2})(?:st|nd|rd|th)?')) due = dated(Number(match[2]), MONTHS.indexOf(match[1].toLowerCase()));
+    }
+    return text.trim() && (due || time) ? { text: text.trim(), due, time } : { text: input.trim(), due: '', time: '' };
+  }
+
+  const TAG_WORD = /(^|\s)#[\p{L}\p{N}_-]+/gu;
+  let literal = false;   // "keep as plain text" was chosen
+
+  function draft() {
+    const raw = $('todoText').value;
+    const stripped = raw.replace(TAG_WORD, '$1').replace(/\s+/g, ' ').trim();
+    // A date or time picked by hand always wins over words.
+    const words = literal || $('todoDue').value || $('todoTime').value ? { text: stripped, due: '', time: '' } : readWhen(stripped);
+    return { ...words, tags: [...raw.matchAll(TAG_WORD)].map(m => cleanTag(m[0])) };
+  }
+
+  function previewDate() {
+    const d = draft();
+    $('parsed').hidden = !d.due && !d.time;
+    if ($('parsed').hidden) return;
+    const when = new Date((d.due || today()) + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+    $('parsed').firstElementChild.textContent = `Due ${when}${d.time ? ' at ' + d.time : ''}: “${d.text}”`;
+  }
+
+  /* ---------- delete, undo and recently deleted ---------- */
+  function restore(items) {
+    items.forEach(x => touch(x, { deleted: 0 }));
+    save(); refresh(); renderTrash();
+  }
+
+  function remove(items, message) {
+    if (!items.length) return;
+    items.forEach(x => touch(x, { deleted: Date.now() }));
+    save(); refresh();
+    undoFn = () => {
+      restore(items);
+      if (items[0].body !== undefined) openNote(items[0].id);
+    };
+    $('toast').querySelector('span').textContent = message;
+    $('toast').hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000);
+  }
+  $('toast').querySelector('button').onclick = () => { undoFn?.(); undoFn = null; $('toast').hidden = true; };
+
+  /* Permanently removed items keep only their id, so other tabs forget them too. */
+  function purge(x) {
+    touch(x, { gone: true });
+    for (const key of ['title', 'body', 'text']) if (x[key] !== undefined) x[key] = '';
+  }
+
+  function renderTrash() {
+    const binned = [...data.notes, ...data.todos].filter(x => x.deleted && !x.gone).sort((a, b) => b.deleted - a.deleted);
+    $('trashList').replaceChildren(...binned.map(x => make('li', {},
+      make('span', { textContent: x.body !== undefined ? 'Note: ' + (x.title || preview(x) || 'Untitled') : 'Task: ' + x.text }),
+      make('button', { type: 'button', textContent: 'Restore', onclick: () => restore([x]) }),
+      make('button', { type: 'button', className: 'ghost', textContent: 'Delete forever', onclick: e => {
+        const button = e.currentTarget;
+        if (button.dataset.sure) { purge(x); save(); renderTrash(); renderList(); }
+        else { button.dataset.sure = '1'; button.textContent = 'Click to confirm'; }
+      } }))));
+    if (!binned.length) $('trashList').append(make('li', { textContent: 'Nothing here.' }));
+  }
+
+  /* ---------- views ---------- */
+  function show(open) {   // phones show one side at a time
+    $('app').classList.toggle('open', open);
+    // Give the phone's Back button somewhere to go: the list.
+    if (open && matchMedia('(max-width: 720px)').matches && !history.state?.page) history.pushState({ page: true }, '');
+    else if (!open && history.state?.page) history.back();
+  }
+
+  function showPanes() {
+    $('noteView').hidden = view !== 'notes' || !note();
+    $('emptyView').hidden = view !== 'notes' || !!note();
+    $('todoView').hidden = view !== 'todos';
+  }
+
+  function refresh() {
+    if (view === 'notes' && !note()) {
+      const next = alive('notes').sort((a, b) => b.pinned - a.pinned || b.updated - a.updated)[0];
+      return openNote(next?.id);
+    }
+    renderList(); renderTodos(); showPanes();
+  }
+
+  function setView(next) {
+    view = next;
+    Store.setPref('view', view);
+    $('app').dataset.view = view;
+    all('[data-view]').forEach(b => { b.classList.toggle('on', b.dataset.view === view); b.ariaPressed = String(b.dataset.view === view); });
+    $('newBtn').textContent = view === 'notes' ? 'New note' : 'New task';
+    refresh();
+  }
+
+  /* ---------- theme: follow the device until the button says otherwise ---------- */
+  const hostTheme = document.documentElement.getAttribute('data-theme');
+  const deviceDark = matchMedia('(prefers-color-scheme: dark)');
+  const deviceTheme = () => hostTheme || (deviceDark.matches ? 'dark' : 'light');
+  let theme = Store.getPref('theme', 'auto');
+  if (!['auto', 'light', 'dark'].includes(theme)) theme = 'auto';
+  const shownTheme = () => (theme === 'auto' ? deviceTheme() : theme);
+
+  function applyTheme() {
+    const value = theme === 'auto' ? hostTheme : theme;
+    value ? document.documentElement.setAttribute('data-theme', value) : document.documentElement.removeAttribute('data-theme');
+    const dark = shownTheme() === 'dark';
+    const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
+    $('themeBtn').dataset.shown = shownTheme();
+    $('themeBtn').title = label;
+    $('themeBtn').ariaLabel = label;
+    document.querySelector('meta[name="theme-color"]').content = dark ? '#1a1815' : '#f6f1e7';
+  }
+  $('themeBtn').onclick = () => {
+    const next = shownTheme() === 'dark' ? 'light' : 'dark';
+    theme = next === deviceTheme() ? 'auto' : next;   // back in step with the device: follow it again
+    Store.setPref('theme', theme);
+    applyTheme();
+  };
+  deviceDark.addEventListener('change', applyTheme);
+
+  /* ---------- backup ---------- */
+  const backupText = () => JSON.stringify({ app: 'scribe', version: 3, tags: data.tags, notes: data.notes.filter(x => !x.gone), todos: data.todos.filter(x => !x.gone) }, null, 2);
+  function backedUp() { Store.setPref('backup', String(Date.now())); $('nudge').hidden = true; }
+  const say = msg => { $('backupMsg').textContent = msg; };
+
+  function importText(text) {
+    let incoming;
+    try {
+      const parsed = JSON.parse(text);
+      if (!['scribe', 'margin'].includes(parsed?.app)) throw new Error();
+      incoming = Store.clean(parsed);
+    } catch { return say('That is not a Scribe backup. Choose a file made with this app.'); }
+    const count = Store.merge(data, incoming);
+    save(); openNote(currentId); refresh();
+    say(`Imported ${count} new or updated ${count === 1 ? 'item' : 'items'}.`);
+  }
+
+  $('backupBtn').onclick = () => { say(''); $('importText').value = ''; $('backup').showModal(); };
+  $('closeBackup').onclick = () => $('backup').close();
+  $('exportBtn').onclick = () => {
+    const url = URL.createObjectURL(new Blob([backupText()], { type: 'application/json' }));
+    const a = make('a', { href: url, download: `scribe-backup-${today()}.json` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    backedUp();
+    say('Download started. If no file appears, use Copy as text.');
+  };
+  $('copyBtn').onclick = () => {
+    navigator.clipboard.writeText(backupText()).then(() => { backedUp(); say('Copied. Paste it somewhere safe.'); }, () => {
+      $('importText').value = backupText(); $('importText').select();
+      say('Copying is blocked here. Copy the selected text by hand.');
+    });
+  };
+  $('importBtn').onclick = () => importText($('importText').value);
+  $('importFile').onchange = async e => {
+    const file = e.target.files[0];
+    if (file) importText(await file.text());
+    e.target.value = '';
+  };
+
+  /* ---------- wiring ---------- */
+  all('[data-view]').forEach(b => { b.onclick = () => { setView(b.dataset.view); show(false); }; });
+  all('.back').forEach(b => { b.onclick = () => history.state?.page ? history.back() : show(false); });
+  addEventListener('popstate', () => { setFocus(false); $('app').classList.remove('open'); });
+  $('search').oninput = e => { query = e.target.value.trim().toLowerCase(); renderList(); renderTodos(); };
+  $('newBtn').onclick = () => { if (view === 'notes') newNote(); else { show(true); $('todoText').focus(); } };
+  $('emptyNew').onclick = newNote;
+
+  $('editor').addEventListener('input', () => {
+    const sel = getSelection();
+    if (!sel.rangeCount || $('toolbar').hidden) return;
+    const box = sel.getRangeAt(0).getClientRects()[0] || sel.anchorNode.parentElement.getBoundingClientRect();
+    const hidden = box.bottom - ($('toolbar').getBoundingClientRect().top - 12);
+    if (hidden > 0) document.querySelector('#noteView .scroll').scrollTop += hidden;
+  });
+  $('title').oninput = e => edit({ title: e.target.value });
+  $('title').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $(note().mode === 'plain' ? 'plain' : 'editor').focus(); } };
+  $('plain').oninput = e => edit({ body: e.target.value });
+  function addTag() {
+    const value = cleanTag($('tagInput').value);
+    $('tagInput').value = '';
+    const n = note();
+    if (n && value && !n.tags.includes(value)) { edit({ tags: [...n.tags, value] }); renderNoteMeta(); }
+  }
+  $('tagInput').onkeydown = e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(); } };
+  $('tagInput').onblur = addTag;
+  $('pinBtn').onclick = () => { touch(note(), { pinned: !note().pinned }); save(); renderList(); renderNoteMeta(); };
+  const closeMore = () => { $('more').open = false; };
+  $('modeBtn').onclick = () => {
+    const mode = note().mode === 'plain' ? 'rich' : 'plain';
+    touch(note(), { mode });
+    Store.setPref('mode', mode);
+    save();
+    openNote(currentId);
+    closeMore();
+  };
+  const markdown = () => (note().title ? '# ' + note().title + '\n\n' : '') + note().body + '\n';
+  $('mdBtn').onclick = () => {
+    const name = (note().title || 'untitled').replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'note';
+    const url = URL.createObjectURL(new Blob([markdown()], { type: 'text/markdown' }));
+    const a = make('a', { href: url, download: name + '.md' });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    closeMore();
+  };
+  $('copyMdBtn').onclick = () => {
+    navigator.clipboard.writeText(markdown()).then(
+      () => { $('status').textContent = 'Copied'; },
+      () => { $('status').textContent = 'Copying is blocked here'; });
+    closeMore();
+  };
+  $('deleteBtn').onclick = () => { const n = note(); closeMore(); show(false); remove([n], 'Note moved to Recently deleted'); };
+  document.addEventListener('click', e => { if (!$('more').contains(e.target)) closeMore(); });
+
+  /* ---------- focus mode ---------- */
+  function setFocus(on) {
+    $('app').classList.toggle('focus', on);
+    $('exitFocus').hidden = !on;
+    if (on) $(note().mode === 'plain' ? 'plain' : 'editor').focus();
+  }
+  $('focusBtn').onclick = () => setFocus(true);
+  $('exitFocus').onclick = () => setFocus(false);
+
+  /* ---------- slash menu ---------- */
+  const COMMANDS = [['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['ul', 'Bulleted list'], ['ol', 'Numbered list'],
+    ['check', 'Checklist'], ['quote', 'Quote'], ['pre', 'Code block'], ['hr', 'Divider']];
+  let choices = [], chosen = 0;
+  const closeSlash = () => { $('slash').hidden = true; };
+  function pick(type) { closeSlash(); editor.applySlash(type); }
+
+  function drawSlash() {
+    $('slash').replaceChildren(...choices.map(([type, label], i) => make('button', {
+      type: 'button', role: 'option', textContent: label, ariaSelected: String(i === chosen),
+      onmousedown: e => e.preventDefault(), onclick: () => pick(type)
+    })));
+    $('slash').children[chosen]?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updateSlash() {
+    const found = editor.slashQuery();
+    choices = found ? COMMANDS.filter(([type, label]) => (type + ' ' + label).toLowerCase().includes(found.query)) : [];
+    if (!choices.length) return closeSlash();
+    chosen = 0;
+    const menu = $('slash');
+    menu.hidden = false;
+    drawSlash();
+    menu.style.left = Math.min(found.left, innerWidth - menu.offsetWidth - 12) + 'px';
+    const below = found.bottom + 6;
+    menu.style.top = (below + menu.offsetHeight < innerHeight ? below : Math.max(8, found.top - menu.offsetHeight - 6)) + 'px';
+  }
+  $('editor').addEventListener('input', e => { if (e.inputType === 'insertText' || !$('slash').hidden) updateSlash(); });
+  $('editor').addEventListener('blur', closeSlash);
+  document.addEventListener('keydown', e => {   // capture, so the menu sees keys before the editor
+    if ($('slash').hidden) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      chosen = (chosen + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length;
+      drawSlash();
+    } else if (e.key === 'Enter' || e.key === 'Tab') pick(choices[chosen][0]);
+    else if (e.key === 'Escape') closeSlash();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
+  /* ---------- links ---------- */
+  let activeLink = null;
+  $('linkRemove').onclick = () => { if (activeLink) editor.unlink(activeLink); $('linkchip').hidden = true; };
+  $('linkRemove').onmousedown = e => e.preventDefault();
+
+  $('editTags').onclick = () => openTags();
+  $('pickTags').onclick = () => openTags(note());
+  $('closeTags').onclick = () => $('tagsDialog').close();
+  $('newTagForm').onsubmit = e => {
+    e.preventDefault();
+    const name = cleanTag($('newTag').value);
+    if (!name) return;
+    tagInfo(name);
+    if (tagTarget && !tagTarget.tags.includes(name)) touch(tagTarget, { tags: [...tagTarget.tags, name] });
+    $('newTag').value = '';
+    retag();
+  };
+  $('notifyBtn').onclick = async () => {
+    try { await Notification.requestPermission(); } catch {}
+    notifyStatus();
+    if (Notification.permission !== 'granted') $('notifyState').textContent = 'Notifications were not allowed here. Reminders still show inside Scribe.';
+  };
+
+  /* ---------- send a checklist line to To-do ---------- */
+  function checkLine() {
+    const sel = getSelection();
+    const node = sel.rangeCount && sel.anchorNode;
+    const li = node && (node.nodeType === 1 ? node : node.parentElement)?.closest('#editor ul.check > li');
+    return li ? li.textContent.replaceAll('\u200B', '').trim() : '';
+  }
+  $('toTask').onmousedown = e => e.preventDefault();
+  $('toTask').onclick = () => {
+    const text = checkLine();
+    const n = note();
+    if (!text || !n) return;
+    if (alive('todos').some(t => !t.done && t.text === text)) { $('status').textContent = 'Already in To-do'; return; }
+    const now = Date.now();
+    data.todos.push({ id: uid(), text, tags: [...n.tags], time: '', due: '', repeat: '', priority: 0, subs: [], reminded: '', done: false, completed: 0, day: 0, series: '', order: now, updated: now, changed: now, deleted: 0, gone: false });
+    save(); renderList(); renderTodos();
+    $('status').textContent = 'Added to To-do';
+  };
+
+  /* ---------- recently deleted and backup reminder ---------- */
+  $('trashBtn').onclick = () => { renderTrash(); $('trash').showModal(); };
+  $('closeTrash').onclick = () => $('trash').close();
+  $('nudgeBackup').onclick = () => $('backupBtn').click();
+  $('nudgeLater').onclick = backedUp;
+
+  function greet() {
+    const h = new Date().getHours();
+    const text = h < 5 ? 'Burning the midnight oil.' : h < 12 ? 'Good morning.' : h < 17 ? 'Good afternoon.' : h < 22 ? 'Good evening.' : 'Winding down.';
+    $('greeting').textContent = $('emptyHello').textContent = text;
+  }
+
+  let savedRange = null;
+  $('toolbar').addEventListener('mousedown', e => e.preventDefault());   // keep the selection
+  $('toolbar').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.id === 'toolsMore') { b.ariaExpanded = String($('toolbar').classList.toggle('open')); return; }
+    if (b.dataset.block) editor.setBlock(b.dataset.block);
+    else if (b.dataset.inline === 'hr') editor.insertDivider();
+    else if (b.dataset.inline === 'link') openLink();
+    else if (b.dataset.inline === 'indent') editor.indent(1);
+    else if (b.dataset.inline === 'outdent') editor.indent(-1);
+    else editor.format(b.dataset.inline);
+  });
+  function openLink() {
+    savedRange = editor.selection();
+    if (!savedRange) return;
+    $('linkbar').hidden = false;
+    $('linkInput').value = '';
+    $('linkInput').focus();
+  }
+  $('linkbar').onsubmit = e => {
+    e.preventDefault();
+    const url = $('linkInput').value.trim();
+    $('linkbar').hidden = true;
+    if (url) editor.link(url, savedRange);
+  };
+  $('linkCancel').onclick = () => { $('linkbar').hidden = true; };
+  document.addEventListener('selectionchange', () => {
+    const type = editor.currentType();
+    all('[data-block]').forEach(b => b.classList.toggle('on', b.dataset.block === type));
+    activeLink = editor.linkAtCaret();
+    $('linkchip').hidden = !activeLink;
+    $('taskchip').hidden = !!activeLink || !checkLine();
+    if (activeLink) {
+      $('linkOpen').href = activeLink.href;
+      $('linkOpen').textContent = 'Open ' + (activeLink.host || activeLink.href) + ' ↗';
+    }
+  });
+
+  $('todoText').oninput = () => { if (!$('todoText').value) literal = false; previewDate(); };
+  $('todoDue').oninput = $('todoTime').oninput = previewDate;
+  $('parsed').querySelector('button').onclick = () => { literal = true; previewDate(); $('todoText').focus(); };
+  $('todoForm').onsubmit = e => {
+    e.preventDefault();
+    const d = draft();
+    if (!d.text) return;
+    const tags = [...new Set([...picked, ...d.tags, ...(tag ? [tag] : [])])];
+    picked.clear();
+    tags.forEach(tagInfo);
+    const chosenDue = $('todoDue').value || d.due;
+    const someday = todoFilter === 'someday' && !chosenDue;
+    const time = someday ? '' : $('todoTime').value || d.time;
+    const repeat = someday ? '' : $('todoRepeat').value;
+    const due = someday ? '' : chosenDue || (todoFilter === 'today' || time || repeat ? today() : '');
+    const priority = Number($('todoPriority').value) || (todoFilter === 'high' ? 3 : 0);
+    const now = Date.now();
+    data.todos.push({ id: uid(), text: d.text, tags, time, due, repeat, priority, subs: [], reminded: '', done: false, completed: 0, day: 0, series: '', order: now, updated: now, changed: now, deleted: 0, gone: false });
+    if (todoFilter === 'done' || (todoFilter === 'someday' && !someday) || (todoFilter === 'upcoming' && !(due > today()))) todoFilter = 'all';
+    e.target.reset();
+    literal = false;
+    previewDate();
+    save(); renderList(); renderTodos();
+    $('todoText').focus();
+    checkReminders();
+  };
+  $('clearDone').onclick = () => remove(alive('todos').filter(t => t.done), 'Completed tasks moved to Recently deleted');
+
+  addEventListener('keydown', e => {
+    const typing = e.target.closest('input, textarea, [contenteditable="true"]');
+    if (e.key === '/' && !typing) { e.preventDefault(); show(false); $('search').focus(); }
+    else if (e.altKey && e.code === 'KeyN') { e.preventDefault(); setView('notes'); newNote(); }
+    else if (e.altKey && e.code === 'KeyF' && view === 'notes' && note()) { e.preventDefault(); setFocus(!$('app').classList.contains('focus')); }
+    else if (e.key === 'Escape' && $('app').classList.contains('focus')) setFocus(false);
+    else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK' && view === 'notes') { e.preventDefault(); openLink(); }
+  });
+
+  document.execCommand('defaultParagraphSeparator', false, 'p');
+  applyTheme();
+  for (const name of ['study', 'health', 'home', 'errands']) {
+    const t = data.tags.find(x => x.id === name && !x.gone);
+    if (t && ![...data.notes, ...data.todos].some(x => x.tags.includes(name))) touch(t, { gone: true });
+  }
+  for (const x of [...data.notes, ...data.todos]) if (x.deleted && !x.gone && Date.now() - x.deleted > 30 * 864e5) purge(x);
+  if (!Store.getPref('backup', '')) Store.setPref('backup', String(Date.now()));
+  $('nudge').hidden = Date.now() - Number(Store.getPref('backup', '0')) < 7 * 864e5;
+  greet();
+  setInterval(greet, 6e5);
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  save();
+  if (note()) openNote(currentId);
+  setView(view);
+  new ResizeObserver(() => $('todos').querySelectorAll('textarea').forEach(fit)).observe($('todos'));
+  notifyStatus();
+  checkReminders();
+  setInterval(checkReminders, 15000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkReminders(); });
+})();

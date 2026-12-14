@@ -1,0 +1,217 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Scribe notes</title>
+<meta name="claude:search" content="Scribe is a cozy, minimal notes and to-do journal in cream and charcoal. Write with Markdown shortcuts, a slash menu and checklists, organise with tags and pins, repeat and reorder tasks, restore deleted items and use focus mode.">
+<meta name="theme-color" content="#f6f1e7">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" aria-label="Library">
+    <div class="brand">
+      <h1><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 3.5C12 4 7 9 6 17l-2 4M6 17c6 .5 9-1.500 10.500-5H12m4.500 0c2.500-2 4-5 4-8.500" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Scribe</h1>
+      <button type="button" class="theme-btn" id="themeBtn"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg></button>
+    </div>
+    <p class="greeting" id="greeting"></p>
+    <div class="switch">
+      <button type="button" data-view="notes">Notes</button>
+      <button type="button" data-view="todos">To-do</button>
+    </div>
+    <input id="search" type="search" placeholder="Search  ( / )" aria-label="Search" autocomplete="off">
+    <button class="primary" id="newBtn" type="button">New note</button>
+    <div class="chips" id="tagFilter"></div>
+    <button class="ghost edit-tags" type="button" id="editTags">Edit tags</button>
+    <nav id="list" class="list"></nav>
+    <div class="nudge" id="nudge" hidden>
+      <p>It's been a while since your last backup.</p>
+      <button class="primary" type="button" id="nudgeBackup">Back up</button>
+      <button class="ghost" type="button" id="nudgeLater">Later</button>
+    </div>
+    <div class="side-foot">
+      <button class="ghost" type="button" id="trashBtn">Recently deleted</button>
+      <button class="ghost" type="button" id="backupBtn">Backup</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <section id="noteView" class="pane">
+      <header class="bar">
+        <button class="ghost back" type="button">‹ Back</button>
+        <span class="status" id="status" role="status"></span>
+        <span class="count" id="count"></span>
+        <button class="ghost" id="focusBtn" type="button" title="Focus mode (Alt+F, Esc to leave)">Focus</button>
+        <button class="ghost" id="pinBtn" type="button">Pin</button>
+        <details class="more" id="more">
+          <summary aria-label="More actions">•••</summary>
+          <div>
+            <button type="button" id="modeBtn">Plain text</button>
+            <button type="button" id="mdBtn">Download as Markdown</button>
+            <button type="button" id="copyMdBtn">Copy as Markdown</button>
+            <button type="button" id="deleteBtn">Delete note</button>
+          </div>
+        </details>
+      </header>
+      <div class="toolbar" id="toolbar" role="toolbar" aria-label="Formatting">
+        <button type="button" data-block="h1" title="Heading 1">H1</button>
+        <button type="button" data-block="h2" title="Heading 2">H2</button>
+        <button type="button" class="extra" data-block="h3" title="Heading 3">H3</button>
+        <i></i>
+        <button type="button" data-inline="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+        <button type="button" data-inline="italic" title="Italic (Ctrl+I)"><em>I</em></button>
+        <button type="button" class="extra" data-inline="strikeThrough" title="Strikethrough"><s>S</s></button>
+        <button type="button" class="extra" data-inline="code" title="Inline code">&lt;/&gt;</button>
+        <button type="button" class="extra" data-inline="link" title="Link (Ctrl+K)">Link</button>
+        <i></i>
+        <button type="button" data-block="ul" title="Bulleted list">• List</button>
+        <button type="button" class="extra" data-block="ol" title="Numbered list">1. List</button>
+        <button type="button" data-block="check" title="Checklist (Ctrl+Enter ticks)">☑ Check</button>
+        <button type="button" class="extra" data-inline="outdent" title="Outdent (Shift+Tab)">⇤</button>
+        <button type="button" class="extra" data-inline="indent" title="Indent (Tab)">⇥</button>
+        <button type="button" class="extra" data-block="quote" title="Quote">Quote</button>
+        <button type="button" class="extra" data-block="pre" title="Code block">Code</button>
+        <button type="button" class="extra" data-inline="hr" title="Divider">―</button>
+        <button type="button" id="toolsMore" aria-label="More formatting" aria-expanded="false">•••</button>
+      </div>
+      <form class="linkbar" id="linkbar" hidden>
+        <input id="linkInput" type="text" placeholder="https://example.com" aria-label="Link address">
+        <button class="primary" type="submit">Add link</button>
+        <button class="ghost" type="button" id="linkCancel">Cancel</button>
+      </form>
+      <div class="linkchip" id="linkchip" hidden>
+        <a id="linkOpen" target="_blank" rel="noopener">Open link</a>
+        <button class="ghost" type="button" id="linkRemove">Remove</button>
+      </div>
+      <div class="linkchip" id="taskchip" hidden>
+        <button class="ghost" type="button" id="toTask">Add this line to To-do</button>
+      </div>
+      <div class="scroll">
+        <article class="sheet">
+          <input id="title" class="title" placeholder="Untitled" aria-label="Note title" autocomplete="off">
+          <div class="tags">
+            <span id="noteTags" class="chips"></span>
+            <button type="button" class="ghost chip" id="pickTags">+ tag</button>
+            <input id="tagInput" placeholder="or type a new one" aria-label="New tag" autocomplete="off">
+          </div>
+          <div id="editor" class="editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Note body"></div>
+          <textarea id="plain" class="plain" aria-label="Note body, plain text" placeholder="Start writing…" hidden></textarea>
+        </article>
+      </div>
+    </section>
+
+    <section id="emptyView" class="pane empty" hidden>
+      <h2 id="emptyHello"></h2>
+      <p class="muted">A blank page is waiting.</p>
+      <button class="primary" type="button" id="emptyNew">Start writing</button>
+    </section>
+
+    <section id="todoView" class="pane" hidden>
+      <header class="bar">
+        <button class="ghost back" type="button">‹ Back</button>
+        <span class="status"></span>
+        <button class="ghost danger" id="clearDone" type="button">Clear completed</button>
+      </header>
+      <div class="board">
+        <div class="col-tasks">
+          <div class="board-head">
+            <h2 class="title" id="todoTitle">All tasks</h2>
+            <p class="muted" id="todoCount"></p>
+          </div>
+          <form id="todoForm" class="todo-form">
+            <input id="todoText" placeholder="Add a task, e.g. essay tomorrow 5pm #work" aria-label="Task" autocomplete="off">
+            <input id="todoDue" type="date" aria-label="Due date (leave empty for someday)">
+            <input id="todoTime" type="time" aria-label="Reminder time">
+            <select id="todoPriority" aria-label="Priority">
+              <option value="0">Priority: auto</option><option value="3">High</option>
+              <option value="2">Normal</option><option value="1">Low</option>
+            </select>
+            <select id="todoRepeat" aria-label="Repeat">
+              <option value="">Once</option><option value="daily">Daily</option>
+              <option value="weekly">Weekly</option><option value="monthly">Monthly</option>
+            </select>
+            <button class="primary" type="submit">Add</button>
+            <div class="pick" id="pickRow" role="group" aria-label="Tags for the new task"></div>
+            <div class="parsed" id="parsed" hidden><span></span><button type="button" class="ghost">Keep as plain text</button></div>
+          </form>
+          <ul id="todos" class="todos"></ul>
+        </div>
+        <aside class="col-progress">
+          <section class="progress" id="progress" aria-label="Daily progress">
+            <p class="eyebrow">Today</p>
+            <div class="progress-top">
+              <strong id="percent">0%</strong>
+              <span id="progressText"></span>
+            </div>
+            <div class="meter big" id="overall" role="progressbar" aria-label="Today's weighted progress" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+            <p class="streak" id="streak"></p>
+            <ul id="tagProgress"></ul>
+            <p class="eyebrow">Last 7 days</p>
+            <ol class="week" id="week"></ol>
+            <p class="muted note">Finished today plus what is due or overdue. Low 1 point, normal 2, high 3.</p>
+          </section>
+          <div class="remind-bar">
+            <button class="ghost chip" type="button" id="notifyBtn">Turn on notifications</button>
+            <span class="muted" id="notifyState">Reminders appear while Scribe is open. No time set means 9:00.</span>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+
+<button class="exit-focus" type="button" id="exitFocus" hidden>Leave focus</button>
+<div class="slash" id="slash" role="listbox" aria-label="Insert" hidden></div>
+
+<div class="reminders" id="reminders" role="alert" hidden></div>
+
+<dialog id="tagsDialog">
+  <h2 id="tagsTitle">Tags</h2>
+  <p class="muted" id="tagsHint">Pick a colour and a default priority.</p>
+  <ul id="tagRows"></ul>
+  <form id="newTagForm" class="row">
+    <input id="newTag" placeholder="New tag" aria-label="New tag" autocomplete="off">
+    <button class="primary" type="submit">Add</button>
+    <button class="ghost" type="button" id="closeTags">Done</button>
+  </form>
+</dialog>
+
+<dialog id="trash">
+  <h2>Recently deleted</h2>
+  <p class="muted">Kept for 30 days, then removed for good.</p>
+  <ul id="trashList"></ul>
+  <div class="row"><button class="ghost" type="button" id="closeTrash">Close</button></div>
+</dialog>
+
+<dialog id="backup">
+  <h2>Backup</h2>
+  <p class="muted">Clearing browser data erases your notes. Save a copy now and then.</p>
+  <div class="row">
+    <button class="primary" type="button" id="exportBtn">Download file</button>
+    <button class="ghost" type="button" id="copyBtn">Copy as text</button>
+  </div>
+  <hr>
+  <p>Restore a backup. Your current notes are kept, and the newer version wins.</p>
+  <div class="row"><input type="file" id="importFile" accept=".json,application/json" aria-label="Backup file"></div>
+  <textarea id="importText" rows="4" placeholder="…or paste backup text here" aria-label="Backup text"></textarea>
+  <div class="row">
+    <button class="ghost" type="button" id="importBtn">Import pasted text</button>
+    <button class="ghost" type="button" id="closeBackup">Close</button>
+  </div>
+  <p id="backupMsg" class="muted" role="status"></p>
+</dialog>
+
+<script src="storage.js"></script>
+<script src="editor.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
+
+</body></html>
