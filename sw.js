@@ -1,5 +1,5 @@
 /* Network first, so updates arrive; the cache is for when you're offline. */
-const CACHE = 'scribe-v11';
+const CACHE = 'scribe-v16';
 const FILES = ['./', 'index.html', 'styles.css', 'storage.js', 'motion.js', 'editor.js', 'timer.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -14,7 +14,8 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(fetch(e.request)
+  // Always ask the server, so a new page is never paired with an old script from the browser's cache.
+  e.respondWith(fetch(e.request, { cache: 'no-cache' })
     .then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return res;

@@ -27,7 +27,7 @@ Use Cmd in place of Ctrl on a Mac.
 More: `/` in a note opens the insert menu, `Tab` / `Shift+Tab` indent lists,
 `Alt+F` focus mode, `Esc` leaves it. Focus mode goes full screen and has a timer: 25/5 by default, a longer break after every fourth round, and your own lengths under Settings. Deleted items are kept for 30 days.
 
-Focus mode works from every screen (the sidebar is under **Menu**). Press `?` or `Ctrl+/` for all shortcuts and `Alt+W` for the weekly summary. Tasks can be linked to notes from either side.
+Focus mode works from every screen (the sidebar is under **Menu**). Press `?` or `Ctrl+/` for all shortcuts and `Alt+W` for the weekly summary. Tasks can be linked to notes from either side. `Alt+C` shows tasks on a calendar, `Ctrl+Z` undoes task changes, and each dated task can remind you early.
 
 Offline use and "Add to home screen" need the folder served over https
 (or http://localhost). `sw.js`, `manifest.webmanifest` and the icons handle that.

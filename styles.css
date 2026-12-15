@@ -494,13 +494,14 @@ li.none { justify-content: center; padding: 34px 0; font-family: var(--serif); f
 .focus-tools button { border: 1px solid var(--line); background: var(--bg); color: var(--muted); font-size: 13px; padding: 5px 11px; }
 .focus-tools button:hover { background: var(--hover); color: var(--fg); }
 .app.focus .bar { padding-left: 210px; }
-.app.focus .sheet { padding: 7vh 28px 260px; }
-.app.focus .toolbar { bottom: 104px; }
-.app.focus :is(.linkbar, .linkchip) { bottom: 160px; }
-.app.focus .board { padding-bottom: 100px; }
-.app.focus #todoView .bulk { bottom: 104px; }
-.app.focus ~ .reminders { bottom: calc(108px + env(safe-area-inset-bottom, 0px)); }
-.app.focus ~ .toast { bottom: calc(164px + env(safe-area-inset-bottom, 0px)); }
+.app.focus .sheet { padding: 7vh 28px 140px; }
+.timer-open .app.focus .sheet { padding-bottom: 260px; }
+.timer-open .app.focus .toolbar { bottom: 104px; }
+.timer-open .app.focus :is(.linkbar, .linkchip) { bottom: 160px; }
+.timer-open .app.focus .board { padding-bottom: 100px; }
+.timer-open .app.focus #todoView .bulk { bottom: 104px; }
+.timer-open .app.focus ~ .reminders { bottom: calc(108px + env(safe-area-inset-bottom, 0px)); }
+.timer-open .app.focus ~ .toast { bottom: calc(164px + env(safe-area-inset-bottom, 0px)); }
 @media (hover: hover) {
   .app.focus .pane > .bar, .app.focus .toolbar { opacity: .4; }
   .app.focus .pane > .bar:is(:hover, :focus-within), .app.focus .toolbar:is(:hover, :focus-within) { opacity: 1; }
@@ -508,7 +509,7 @@ li.none { justify-content: center; padding: 34px 0; font-family: var(--serif); f
 @media (max-width: 720px) {
   .app.focus .main { padding-top: 44px; }
   .app.focus .bar { padding-left: 8px; }
-  .app.focus .sheet { padding: 16px 20px 260px; }
+  .app.focus .sheet { padding: 16px 20px 140px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .app.focus .pane > .bar { transition: opacity .25s; }
@@ -564,3 +565,69 @@ li.none { justify-content: center; padding: 34px 0; font-family: var(--serif); f
 #keysBody dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 18px; }
 #keysBody dd { margin: 0; }
 kbd { font: 12px var(--mono); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; white-space: pre; }
+
+/* Timer shrunk to a pill, out of the way in a corner */
+.timer-grow { display: none; }
+.timer.small { left: auto; translate: none; right: 14px; padding: 5px 6px 5px 12px; }
+.timer.small .timer-grow { display: inline-block; }
+.timer.small :is(.ghost, .timer-track, .timer-phase) { display: none; }
+.timer.small .timer-read { min-width: 0; margin-right: 4px; }
+.timer.small .timer-time { font-size: 19px; }
+.timer.small button:not(.timer-time) { padding: 3px 10px; font-size: 12.5px; }
+.timer.small.running:not(:hover):not(:focus-within) { opacity: .7; }
+@media (min-width: 721px) and (max-width: 1150px) { .timer.small { bottom: 74px; } }
+@media (max-width: 720px) {
+  .timer.small { top: calc(7px + env(safe-area-inset-top, 0px)); bottom: auto; right: 8px; padding-block: 2px; }
+}
+
+/* Task bar, undo and early reminders */
+#todoView > .bar { flex-wrap: wrap; justify-content: flex-end; }
+#todoView > .bar .status { flex: 1; }
+.bar .icon-btn { display: grid; place-items: center; width: 34px; height: 32px; padding: 0; }
+button:disabled { opacity: .35; cursor: default; }
+button:disabled:hover { background: none; }
+.early { font: 11.5px var(--font); color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+@media (max-width: 720px) { #todoView > .bar { gap: 0; } #todoView > .bar button:not(.icon-btn) { padding-inline: 7px; font-size: 13px; } #todoView > .bar .status { display: none; } }
+
+/* Calendar */
+.calendar { padding-bottom: 20px; }
+@container (min-width: 700px) { .col-tasks .calendar { flex: 1; min-height: 0; overflow-y: auto; } }
+.cal-nav { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.cal-nav strong { min-width: 150px; text-align: center; font: 700 17px var(--serif); }
+.cal-nav #calToday { margin-left: auto; font-size: 13px; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.cal-name { text-align: center; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding-bottom: 2px; }
+.cal-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 76px; padding: 4px; border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; }
+.cal-cell:hover { background: var(--hover); }
+.cal-cell.other { opacity: .45; }
+.cal-cell.picked { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
+.cal-num { font-size: 12px; font-variant-numeric: tabular-nums; align-self: flex-start; min-width: 20px; text-align: center; border-radius: 10px; }
+.cal-cell.now .cal-num { background: var(--fg); color: var(--bg); font-weight: 700; }
+.cal-task { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11.5px; line-height: 1.35; }
+.cal-task .circle, .cal-day .circle { width: 8px; height: 8px; }
+.cal-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-task.done { opacity: .55; text-decoration: line-through; }
+.cal-more { font-size: 11px; color: var(--muted); }
+.cal-day { margin-top: 12px; }
+.cal-day ul { list-style: none; margin: 0 0 6px; padding: 0; }
+.cal-day li { display: flex; align-items: center; gap: 8px; padding: 2px 0; border-bottom: 1px solid var(--line); }
+.todos ~ .calendar input[type=checkbox] { appearance: none; -webkit-appearance: none; display: grid; place-content: center; width: 18px; height: 18px; margin: 0; padding: 0; border: 1.5px solid var(--fg); border-radius: 50%; cursor: pointer; flex-shrink: 0; }
+.todos ~ .calendar input[type=checkbox]:checked { background: var(--fg); }
+.todos ~ .calendar input[type=checkbox]:checked::before { content: "✓"; font: 700 11px/1 var(--font); color: var(--bg); }
+.cal-open { flex: 1; min-width: 0; text-align: left; white-space: normal; padding: 3px 6px; font: 15px var(--serif); }
+.cal-day .done .cal-open { color: var(--muted); text-decoration: line-through; }
+@media (max-width: 720px) {
+  .cal-cell { min-height: 46px; padding: 2px; flex-direction: row; flex-wrap: wrap; align-content: flex-start; justify-content: center; }
+  .cal-num { align-self: center; flex-basis: 100%; }
+  .cal-text { display: none; }
+  .cal-more { font-size: 9px; line-height: 8px; }
+}
+
+/* Things that fold away */
+.todo-form.shut :is(#todoDue, #todoTime, #todoPriority, #todoRepeat, #todoEarly, #pickRow) { display: none; }
+#optBtn { font-size: 13px; padding: 6px 10px; }
+.fold-head { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 2px 0; margin-bottom: 6px; border-radius: 4px; }
+.fold-head .eyebrow { margin: 0; }
+.caret { transition: transform .2s; color: var(--muted); }
+.fold-head.shut .caret { transform: rotate(-90deg); }
+.more-btn { margin-left: auto; font-size: 12px; padding: 0 8px; }

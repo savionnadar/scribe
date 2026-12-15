@@ -9,6 +9,7 @@ const Timer = (() => {
     let s = { focus: 25, rest: 5, sound: true, phase: 'focus', left: 25 * 60000, end: 0, rounds: 0, day: day() };
     try { s = { ...s, ...JSON.parse(Store.getPref('timer', '{}')) }; } catch {}
     let tick = null, audio = null, inFocus = false, message = '';
+    // small: shrunk to a pill so it doesn't cover the page
 
     const save = () => Store.setPref('timer', JSON.stringify(s));
     const length = phase => (phase === 'focus' ? s.focus : phase === 'long' ? s.rest * 3 : s.rest) * 60000;
@@ -40,9 +41,13 @@ const Timer = (() => {
       make('label', {}, 'Focus minutes', focusInput),
       make('label', {}, 'Break minutes', restInput),
       make('label', {}, 'Chime when time is up', sound));
+    const shrink = button('Hide', 'ghost timer-shrink', () => { s.small = true; save(); draw(); });
+    shrink.title = 'Shrink the timer';
+    const grow = button('⤢', 'timer-grow', () => { s.small = false; save(); draw(); });
+    grow.title = grow.ariaLabel = 'Show the whole timer';
     const box = make('div', { className: 'timer float', hidden: true },
       settings,
-      make('div', { className: 'timer-row' }, make('div', { className: 'timer-read' }, phase, time), start, reset, skip, gear),
+      make('div', { className: 'timer-row' }, make('div', { className: 'timer-read' }, phase, time), start, reset, skip, gear, shrink, grow),
       make('span', { className: 'timer-track' }, fill));
     box.setAttribute('role', 'group');
     box.ariaLabel = 'Focus timer';
@@ -58,9 +63,11 @@ const Timer = (() => {
       start.textContent = running ? 'Pause' : ms < length(s.phase) ? 'Resume' : 'Start';
       for (const b of presets) b.ariaPressed = String(Number(b.dataset.f) === s.focus && Number(b.dataset.r) === s.rest);
       box.classList.toggle('mini', !inFocus);
+      box.classList.toggle('small', inFocus && !!s.small);
+      document.body.classList.toggle('timer-open', inFocus && !s.small);
       box.classList.toggle('running', running);
       box.hidden = !inFocus && !running;
-      if (!inFocus) settings.hidden = true;
+      if (!inFocus || s.small) { settings.hidden = true; gear.ariaExpanded = 'false'; }
     }
 
     function setLength(key, value) {
@@ -100,6 +107,7 @@ const Timer = (() => {
       try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
       s.end = Date.now() + (s.left || length(s.phase));
       s.from = s.phase === 'focus' ? Date.now() : 0;
+      s.small = true;
       save(); watch(); draw();
     }
 
@@ -127,6 +135,8 @@ const Timer = (() => {
       const was = s.phase;
       if (was === 'focus') s.rounds++;
       go(next(true));
+      s.small = false;
+      save();
       message = was === 'focus' ? 'Round done. Time for a break.' : 'Break over. Ready when you are.';
       draw(); chime(); notify('Scribe', message);
     }

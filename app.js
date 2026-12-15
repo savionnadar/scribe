@@ -73,11 +73,54 @@
     };
   }
 
+  /* ---------- undo and redo for tasks ---------- */
+  // What a person can change. Bookkeeping such as "already reminded" is left out.
+  const TRACKED = ['text', 'done', 'completed', 'due', 'time', 'early', 'repeat', 'tags', 'priority', 'subs', 'note', 'order', 'deleted', 'day', 'series'];
+  const snap = t => JSON.stringify(Object.fromEntries(TRACKED.map(k => [k, t[k] ?? (k === 'note' ? '' : 0)])));
+  const shadow = new Map(), past = [], future = [];
+  // Call after changes that did not come from editing tasks: loading, syncing, importing, renaming tags.
+  function resync() {
+    shadow.clear();
+    for (const t of data.todos) if (!t.gone) shadow.set(t.id, snap(t));
+  }
+  function record() {
+    const changes = data.todos.filter(t => !t.gone && shadow.get(t.id) !== snap(t)).map(t => ({ id: t.id, before: shadow.get(t.id) ?? null }));
+    if (!changes.length) return;
+    past.push(changes);
+    if (past.length > 50) past.shift();
+    future.length = 0;
+  }
+  function drawHistory() {
+    $('undoBtn').disabled = !past.length;
+    $('redoBtn').disabled = !future.length;
+  }
+  function travel(from, to) {
+    const changes = from.pop();
+    if (!changes) return;
+    const back = [];
+    for (const { id, before } of changes) {
+      const t = data.todos.find(x => x.id === id);
+      if (!t || t.gone) continue;
+      back.push({ id, before: snap(t) });
+      // Undoing a new task sends it to Recently deleted.
+      touch(t, before === null ? { deleted: Date.now() } : JSON.parse(before));
+    }
+    to.push(back);
+    resync();
+    save(); renderList(); renderTodos();
+  }
+  const undo = () => travel(past, future);
+  const redo = () => travel(future, past);
+  resync();
+
   /* ---------- saving ---------- */
   function save() {
     clearTimeout(saveTimer);
     saveTimer = null;
+    record();
     const ok = Store.save(data);
+    resync();
+    drawHistory();
     $('status').textContent = ok ? 'Saved' : 'Not saved: browser storage is blocked or full. Use Backup.';
   }
   function saveSoon() {
@@ -92,6 +135,7 @@
     if (!incoming) return;
     const before = note() && { ...note() };
     if (!Store.merge(data, incoming)) return;
+    resync();
     const n = note();
     if (!n) return refresh();
     // Only redraw the open note if it really changed, and keep the cursor where it was.
@@ -343,9 +387,9 @@
   function dayTasks(date, only = tag) {
     const isToday = date === today();
     return data.todos.filter(t => {
-      if (t.gone || (only && !t.tags.includes(only))) return false;
-      if (t.done && dayOf(t.completed) === date) return true;   // cleared tasks still count
-      if (t.deleted || !t.due) return false;
+      if (t.gone || t.deleted || (only && !t.tags.includes(only))) return false;
+      if (t.done && dayOf(t.completed) === date) return true;
+      if (!t.due) return false;
       const finishedLater = t.done && dayOf(t.completed) > date;
       return isToday ? !t.done && t.due <= date : t.due === date && (!t.done || finishedLater);
     });
@@ -472,6 +516,7 @@
     touch(old, { gone: true });
     if (picked.delete(from) && to) picked.add(to);
     if (tag === from) tag = to;
+    resync();
   }
 
   function retag() {
@@ -534,21 +579,38 @@
     } catch {}
   }
 
+  const EARLY = { 10: '10 min early', 60: '1 hour early', 1440: '1 day early' };
+  const warnStamp = t => `${t.early} ${stamp(t)}`;
   function checkReminders() {
-    const due = alive('todos').filter(t => !t.done && t.due && t.reminded !== stamp(t) && dueAt(t) <= new Date());
-    if (!due.length) return;
+    const now = new Date();
+    const open = alive('todos').filter(t => !t.done && t.due);
+    const due = open.filter(t => t.reminded !== stamp(t) && dueAt(t) <= now);
+    // An early warning only makes sense while the task is still ahead.
+    const soon = open.filter(t => t.early && t.warned !== warnStamp(t) && dueAt(t) > now && dueAt(t) - t.early * 60000 <= now);
+    if (!due.length && !soon.length) return;
     due.forEach(t => touch(t, { reminded: stamp(t) }));
+    soon.forEach(t => touch(t, { warned: warnStamp(t) }));
     save();
-    ringing = [...ringing, ...due.map(t => t.id)];
+    const all = [...due, ...soon];
+    ringing = [...new Set([...ringing, ...all.map(t => t.id)])];
     drawReminders();
-    systemNotify('Scribe reminder', due.length === 1 ? due[0].text : `${due.length} tasks are due: ${due.map(t => t.text).join(', ')}`);
+    systemNotify('Scribe reminder', all.length === 1 ? `${all[0].text} (${whenDue(all[0])})` : `${all.length} tasks: ${all.map(t => t.text).join(', ')}`);
+  }
+  const whenDue = t => (dueAt(t) <= new Date() ? 'due now' : 'due '
+    + (t.due === today() ? 'today' : new Date(t.due + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))
+    + ' at ' + (t.time || '09:00'));
+
+  function makeEarly(t) {
+    return make('select', { className: 'early', ariaLabel: 'Early reminder for ' + t.text,
+      onchange: e => changeTodo(t, { early: Number(e.target.value), warned: '' }) },
+      ...[[0, 'On time'], ...Object.entries(EARLY)].map(([value, textContent]) => make('option', { value, textContent, selected: Number(value) === (t.early || 0) })));
   }
 
   function drawReminders() {
     const tasks = alive('todos').filter(t => ringing.includes(t.id) && !t.done);
     $('reminders').hidden = !tasks.length;
     $('reminders').replaceChildren(make('strong', { textContent: 'Reminder' }),
-      ...tasks.slice(0, 4).map(t => make('p', { textContent: t.text })),
+      ...tasks.slice(0, 4).map(t => make('p', {}, t.text + ' ', make('span', { className: 'muted', textContent: whenDue(t) }))),
       make('p', { className: 'muted', textContent: tasks.length > 4 ? `and ${tasks.length - 4} more` : '' }),
       make('div', { className: 'row' },
         make('button', { type: 'button', className: 'primary', textContent: 'Show tasks', onclick: () => { ringing = []; drawReminders(); tag = ''; todoFilter = 'today'; setView('todos'); show(true); } }),
@@ -570,7 +632,8 @@
     const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Scribe//EN', 'BEGIN:VEVENT', `UID:${t.id}@scribe`,
       'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''), 'DTSTART:' + when, 'DURATION:PT15M', 'SUMMARY:' + text,
       ...(t.repeat ? ['RRULE:FREQ=' + t.repeat.toUpperCase()] : []),
-      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + text, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'];
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + text, 'TRIGGER:PT0M', 'END:VALARM',
+      ...(t.early ? ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + text, `TRIGGER:-PT${t.early}M`, 'END:VALARM'] : []), 'END:VEVENT', 'END:VCALENDAR'];
     const url = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/calendar' }));
     const a = make('a', { href: url, download: 'scribe-reminder.ics' });
     document.body.append(a); a.click(); a.remove();
@@ -594,6 +657,25 @@
 
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   let stepFor = '';   // the task whose "add step" box is open
+  const openRows = new Set();   // tasks showing all their details
+  const folded = key => Store.getPref(key, '') === '1';
+  function setFold(button, box, hide, key) {
+    box.hidden = hide;
+    button.ariaExpanded = String(!hide);
+    button.classList.toggle('shut', hide);
+    if (key) Store.setPref(key, hide ? '1' : '');
+  }
+  setFold($('weekFold'), $('weekBox'), folded('weekFold'));
+  $('weekFold').onclick = () => setFold($('weekFold'), $('weekBox'), !$('weekBox').hidden, 'weekFold');
+  const optionsShut = () => $('todoForm').classList.contains('shut');
+  function setOptions(shut) {
+    $('todoForm').classList.toggle('shut', shut);
+    $('optBtn').ariaExpanded = String(!shut);
+    $('optBtn').textContent = shut ? 'Options ▾' : 'Options ▴';
+    Store.setPref('options', shut ? '1' : '');
+  }
+  setOptions(Store.getPref('options', '1') === '1');
+  $('optBtn').onclick = () => setOptions(!optionsShut());
 
   function fit(area) { area.style.height = 'auto'; area.style.height = area.scrollHeight + 'px'; }
 
@@ -612,7 +694,19 @@
   }
 
   function makeSteps(t) {
-    const set = subs => changeTodo(t, { subs });
+    if (!openRows.has(t.id) && stepFor !== t.id) return make('ul', { className: 'steps' });
+    const set = subs => {
+      const finished = !!subs.length && subs.every(s => s.done);
+      const reopened = t.done && subs.some(s => !s.done);
+      const done = finished ? true : reopened ? false : t.done;
+      if (done === t.done) return changeTodo(t, { subs });
+      // As with the task's own tick box, let it play before the list re-sorts.
+      row(t.id)?.classList.toggle('done', done);
+      const box = row(t.id)?.querySelector(':scope > input[type=checkbox]');
+      if (box) box.checked = done;
+      touch(t, { subs });
+      setTimeout(() => changeTodo(t, { done }), reduced() ? 0 : 320);
+    };
     const list = make('ul', { className: 'steps' }, ...t.subs.map(s => make('li', {},
       make('input', { type: 'checkbox', checked: s.done, ariaLabel: 'Step done: ' + s.text,
         onchange: e => set(t.subs.map(x => (x.id === s.id ? { ...x, done: e.target.checked } : x))) }),
@@ -670,16 +764,26 @@
       text.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); text.blur(); } };
       const due = t.due ? new Date(t.due + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
       const late = !t.done && t.due && t.due < today();
+      const wide = openRows.has(t.id);
+      const linkedNote = alive('notes').some(n => n.id === t.note);
+      const toggle = make('button', { type: 'button', className: 'ghost more-btn', textContent: wide ? 'Less' : '⋯', ariaExpanded: String(wide),
+        title: wide ? 'Hide details' : 'Show tags, steps, note link and reminders', ariaLabel: (wide ? 'Hide' : 'Show') + ' details for ' + t.text,
+        onclick: () => { wide ? openRows.delete(t.id) : openRows.add(t.id); renderTodos(); row(t.id)?.querySelector('.more-btn')?.focus({ preventScroll: true }); } });
       const meta = make('div', { className: 'meta' },
         makeDue(t, late, due),
         ...(late ? [makeSnooze(t)] : []),
         ...t.tags.map(n => chip(n, { onclick: () => openTags(t) })),
-        make('button', { type: 'button', className: 'ghost', textContent: '+ tag', onclick: () => openTags(t) }),
-        make('button', { type: 'button', className: 'ghost', textContent: t.subs.length ? `${t.subs.filter(s => s.done).length}/${t.subs.length} steps +` : '+ step',
-          onclick: () => { stepFor = t.id; renderTodos(); $('todos').querySelector('.step-input')?.focus(); } }),
-        makeNoteLink(t),
+        ...(t.subs.length ? [make('button', { type: 'button', className: 'ghost', textContent: `${t.subs.filter(s => s.done).length}/${t.subs.length} steps`,
+          ariaExpanded: String(wide), onclick: () => { wide ? openRows.delete(t.id) : openRows.add(t.id); renderTodos(); } })] : []),
+        ...(linkedNote ? [makeNoteLink(t)] : []),
         ...(t.repeat ? [make('span', { className: 'repeat', textContent: '↻ ' + t.repeat })] : []),
-        ...(t.due && !t.done ? [make('button', { type: 'button', className: 'ghost', textContent: '+ Calendar', title: 'Save a calendar reminder', onclick: () => toCalendar(t) })] : []));
+        ...(wide ? [
+          make('button', { type: 'button', className: 'ghost', textContent: '+ tag', onclick: () => openTags(t) }),
+          make('button', { type: 'button', className: 'ghost', textContent: '+ step', onclick: () => { stepFor = t.id; renderTodos(); $('todos').querySelector('.step-input')?.focus(); } }),
+          ...(linkedNote ? [] : [makeNoteLink(t)]),
+          ...(t.due && !t.done ? [makeEarly(t)] : []),
+          ...(t.due && !t.done ? [make('button', { type: 'button', className: 'ghost', textContent: '+ Calendar', title: 'Save a calendar reminder', onclick: () => toCalendar(t) })] : [])] : []),
+        toggle);
       const grip = makeGrip(t);
       if (sizes[groupOf(t)] < 2) grip.classList.add('idle');
       const li = make('li', { className: t.done ? 'done' : '' }, grip, box,
@@ -692,16 +796,100 @@
       li.classList.toggle('picked', chosenTasks.has(t.id));
       return li;
     }));
-    if (!shown.length) $('todos').append(make('li', { className: 'none', textContent: query || tag ? 'Nothing matches that.' : 'All clear. Enjoy your tea.' }));
+    if (!shown.length) $('todos').append(make('li', { className: 'none', textContent: query || tag ? 'Nothing matches that.' : 'All clear. Well done.' }));
     $('todos').querySelectorAll('textarea').forEach(fit);
     $('todos').scrollTop = scrolled;
     play();
     if (focused) row(focused)?.focus({ preventScroll: true });
     if (bouncing) { Motion.bounce(row(bouncing)?.querySelector('.circle')); bouncing = ''; }
     drawBulk();
+    renderCalendar();
     renderLinked();
     if (!$('reminders').hidden) drawReminders();   // finished tasks drop off the card
   }
+
+  /* ---------- calendar ---------- */
+  let calendar = Store.getPref('calendar', '') === '1';
+  let calMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  let calPick = today();
+
+  function setCalendar(on) {
+    calendar = on;
+    Store.setPref('calendar', on ? '1' : '');
+    if (on) stopSelecting();
+    renderTodos();
+  }
+
+  function renderCalendar() {
+    $('calendar').hidden = !calendar;
+    $('todos').hidden = $('selectBtn').hidden = calendar;
+    $('calBtn').textContent = calendar ? 'List' : 'Calendar';
+    if (!calendar) return;
+    const tasks = alive('todos').filter(t => t.due && matches(t, todoFilter)).sort(compare);
+    const byDay = {};
+    tasks.forEach(t => (byDay[t.due] ??= []).push(t));
+    const year = calMonth.getFullYear(), month = calMonth.getMonth();
+    const lead = (calMonth.getDay() + 6) % 7;   // weeks start on Monday
+    const cells = Math.ceil((lead + new Date(year, month + 1, 0).getDate()) / 7) * 7;
+    $('calTitle').textContent = calMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const names = [...Array(7)].map((_, i) => make('span', { className: 'cal-name', textContent: new Date(2024, 0, 1 + i).toLocaleDateString(undefined, { weekday: 'short' }) }));
+    const days = [...Array(cells)].map((_, i) => {
+      const date = new Date(year, month, 1 - lead + i, 12), day = iso(date);
+      const list = byDay[day] ?? [];
+      const cell = make('div', { className: 'cal-cell' + (date.getMonth() === month ? '' : ' other') + (day === today() ? ' now' : '') + (day === calPick ? ' picked' : ''), tabIndex: 0 },
+        make('span', { className: 'cal-num', textContent: date.getDate() }),
+        ...list.slice(0, 3).map(t => {
+          const item = make('span', { className: 'cal-task p' + priorityOf(t) + (t.done ? ' done' : ''), draggable: true, title: t.text },
+            make('span', { className: 'circle' }), make('span', { className: 'cal-text', textContent: t.text }));
+          item.ondragstart = e => e.dataTransfer.setData('text/plain', t.id);
+          return item;
+        }),
+        ...(list.length > 3 ? [make('span', { className: 'cal-more', textContent: `+${list.length - 3}` })] : []));
+      cell.dataset.day = day;
+      cell.setAttribute('role', 'button');
+      cell.ariaLabel = `${date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}, ${list.length} ${list.length === 1 ? 'task' : 'tasks'}`;
+      cell.ariaPressed = String(day === calPick);
+      cell.onclick = () => pickDay(day);
+      cell.onkeydown = e => {
+        const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+        if (step) { e.preventDefault(); const d = new Date(day + 'T12:00'); d.setDate(d.getDate() + step); pickDay(iso(d)); }
+        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickDay(day); }
+      };
+      cell.ondragover = e => e.preventDefault();
+      cell.ondrop = e => {   // drag a task to another day to move it
+        e.preventDefault();
+        const t = alive('todos').find(x => x.id === e.dataTransfer.getData('text/plain'));
+        if (t && t.due !== day) { calPick = day; changeTodo(t, { due: day, day: 0 }); }
+      };
+      return cell;
+    });
+    $('calGrid').replaceChildren(...names, ...days);
+
+    const list = byDay[calPick] ?? [];
+    $('calDay').replaceChildren(
+      make('p', { className: 'eyebrow', textContent: new Date(calPick + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }) }),
+      make('ul', {}, ...list.map(t => make('li', { className: (t.done ? 'done ' : '') + 'p' + priorityOf(t) },
+        make('input', { type: 'checkbox', checked: t.done, ariaLabel: 'Done: ' + t.text, onchange: e => changeTodo(t, { done: e.target.checked }) }),
+        make('span', { className: 'circle', title: WEIGHTS[priorityOf(t)] + ' priority' }),
+        make('button', { type: 'button', className: 'cal-open', textContent: t.text, title: 'Show in the list', onclick: () => goToTask(t) }),
+        make('span', { className: 'muted', textContent: t.time })))),
+      ...(list.length ? [] : [make('p', { className: 'muted', textContent: 'Nothing due.' })]),
+      make('button', { type: 'button', className: 'ghost', textContent: '+ Add a task on this day',
+        onclick: () => { $('todoDue').value = calPick; previewDate(); $('todoText').focus(); } }));
+  }
+
+  function pickDay(day) {
+    calPick = day;
+    const [y, m] = day.split('-').map(Number);
+    calMonth = new Date(y, m - 1, 1);
+    renderCalendar();
+    $('calGrid').querySelector(`[data-day="${day}"]`)?.focus({ preventScroll: true });
+  }
+  const turnMonth = step => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + step, 1); renderCalendar(); };
+  $('calPrev').onclick = () => turnMonth(-1);
+  $('calNext').onclick = () => turnMonth(1);
+  $('calToday').onclick = () => pickDay(today());
+  $('calBtn').onclick = () => setCalendar(!calendar);
 
   /* ---------- dates typed in words, read from the end of the task ---------- */
   function readWhen(input) {
@@ -774,6 +962,8 @@
     items.forEach(x => touch(x, { deleted: Date.now() }));
     save(); refresh();
     undoFn = () => {
+      const last = past.at(-1);
+      if (last && last.length === items.length && items.every(x => last.some(c => c.id === x.id))) { undo(); return; }
       restore(items);
       if (items[0].body !== undefined) openNote(items[0].id);
     };
@@ -782,6 +972,8 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000);
   }
+  $('undoBtn').onclick = undo;
+  $('redoBtn').onclick = redo;
   $('toast').querySelector('button').onclick = () => { undoFn?.(); undoFn = null; $('toast').hidden = true; };
 
   /* Permanently removed items keep only their id, so other tabs forget them too. */
@@ -887,6 +1079,7 @@
       Store.addFocus(parsed.focus);
     } catch { return say('That is not a Scribe backup. Choose a file made with this app.'); }
     const count = Store.merge(data, incoming);
+    resync();
     save(); openNote(currentId); refresh();
     say(`Imported ${count} new or updated ${count === 1 ? 'item' : 'items'}.`);
   }
@@ -1017,6 +1210,8 @@
     tag = query = $('search').value = '';
     todoFilter = 'all';
     Store.setPref('filter', 'all');
+    calendar = false;
+    Store.setPref('calendar', '');
     setView('todos');
     show(true);
     row(t.id)?.scrollIntoView({ block: 'nearest' });
@@ -1109,7 +1304,7 @@
     monday.setHours(12, 0, 0, 0);
     monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7 * back);
     const log = { ...Store.focusLog(), ...timer.running() };
-    const done = data.todos.filter(t => !t.gone && t.done);   // cleared tasks still count
+    const done = alive('todos').filter(t => t.done);
     return [...Array(7)].map((_, i) => {
       const date = new Date(monday);
       date.setDate(date.getDate() + i);
@@ -1158,7 +1353,7 @@
         ? make('ul', { className: 'finished' }, ...finished.map(([d, t]) => make('li', {},
             make('span', { className: 'muted', textContent: d.date.toLocaleDateString(undefined, { weekday: 'short' }) }), make('span', { textContent: t.text }))))
         : make('p', { className: 'muted', textContent: 'Nothing finished in this week yet.' }),
-      make('p', { className: 'muted footnote', textContent: 'Focus time is counted by the timer. Tasks you delete drop out after 30 days.' }));
+      make('p', { className: 'muted footnote', textContent: 'Focus time is counted by the timer. Deleted tasks are not counted.' }));
   }
 
   function openWeek() { weekBack = 0; renderSummary(); $('weekDialog').showModal(); }
@@ -1171,11 +1366,11 @@
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
   const CTRL = MAC ? '⌘' : 'Ctrl', ALT = MAC ? 'Option' : 'Alt';
   const SHORTCUTS = [
-    ['Anywhere', [['?  or  ' + CTRL + ' /', 'This guide'], [ALT + ' F', 'Focus mode on or off'], [ALT + ' N', 'New note'], [ALT + ' W', 'Weekly summary'],
+    ['Anywhere', [['?  or  ' + CTRL + ' /', 'This guide'], [ALT + ' F', 'Focus mode on or off'], [ALT + ' N', 'New note'], [ALT + ' W', 'Weekly summary'], [ALT + ' C', 'Calendar view'],
       ['/', 'Search'], [CTRL + ' \\', 'Show or hide the sidebar'], ['Esc', 'Close, or leave focus mode']]],
     ['Writing', [[CTRL + ' B', 'Bold'], [CTRL + ' I', 'Italic'], [CTRL + ' K', 'Add a link'], ['Tab / Shift Tab', 'Indent or outdent a list'],
       [CTRL + ' Enter', 'Tick a checklist line'], ['/', 'Insert menu, at the start of a line']]],
-    ['Tasks', [['↑ ↓', 'Move between tasks'], ['Enter', 'Tick or untick'], ['E', 'Edit'], ['Space', 'Select'], ['Shift ↑ ↓', 'Select several'], ['Delete', 'Delete']]]
+    ['Tasks', [['↑ ↓', 'Move between tasks'], ['Enter', 'Tick or untick'], ['E', 'Edit'], ['Space', 'Select'], ['Shift ↑ ↓', 'Select several'], ['Delete', 'Delete'], [CTRL + ' Z', 'Undo'], [CTRL + ' Shift Z', 'Redo']]]
   ];
   $('keysBody').replaceChildren(...SHORTCUTS.map(([title, rows]) => make('section', {},
     make('p', { className: 'eyebrow', textContent: title }),
@@ -1430,7 +1625,7 @@
       const t = data.todos.find(v => v.id === li.dataset.id);
       openMenu(x, y, [
         [t.done ? 'Mark as not done' : 'Mark as done', () => changeMany([t], { done: !t.done })],
-        ['Add a step', () => { stepFor = t.id; renderTodos(); $('todos').querySelector('.step-input')?.focus(); }],
+        ['Add a step', () => { stepFor = t.id; openRows.add(t.id); renderTodos(); $('todos').querySelector('.step-input')?.focus(); }],
         ['Tags…', () => openTags(t)],
         ['Link a note…', () => openLinker({ task: t })],
         [chosenTasks.has(t.id) ? 'Unselect' : 'Select', () => choose(t.id)],
@@ -1597,7 +1792,7 @@
     const due = someday ? '' : chosenDue || (todoFilter === 'today' || time || repeat ? today() : '');
     const priority = Number($('todoPriority').value) || (todoFilter === 'high' ? 3 : 0);
     const now = Date.now();
-    data.todos.push({ id: uid(), text: d.text, tags, time, due, repeat, priority, subs: [], reminded: '', done: false, completed: 0, day: 0, series: '', order: now, updated: now, changed: now, deleted: 0, gone: false });
+    data.todos.push({ id: uid(), text: d.text, tags, time, due, repeat, priority, subs: [], reminded: '', early: due ? Number($('todoEarly').value) : 0, warned: '', done: false, completed: 0, day: 0, series: '', order: now, updated: now, changed: now, deleted: 0, gone: false });
     if (todoFilter === 'done' || (todoFilter === 'someday' && !someday) || (todoFilter === 'upcoming' && !(due > today()))) todoFilter = 'all';
     e.target.reset();
     literal = false;
@@ -1616,6 +1811,14 @@
     else if (e.altKey && e.code === 'KeyN') { e.preventDefault(); setView('notes'); newNote(); }
     else if (e.altKey && e.code === 'KeyF') { e.preventDefault(); setFocus(!focused()); }
     else if (e.altKey && e.code === 'KeyW') { e.preventDefault(); openWeek(); }
+    else if (e.altKey && e.code === 'KeyC') { e.preventDefault(); if (view !== 'todos') { setView('todos'); show(true); setCalendar(true); } else setCalendar(!calendar); }
+    else if (view === 'todos' && (e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.code === 'KeyY')) {
+      // A text box with something typed in it keeps its own undo.
+      const field = e.target.closest('textarea, input:not([type=checkbox]), [contenteditable="true"]');
+      if (field && (field.value ?? field.textContent)) return;
+      e.preventDefault();
+      if (e.code === 'KeyY' || e.shiftKey) redo(); else undo();
+    }
     else if (e.key === 'Escape' && $('app').classList.contains('drawer')) drawer(false);
     else if (e.key === 'Escape' && focused() && !e.defaultPrevented) setFocus(false);
     else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK' && view === 'notes') { e.preventDefault(); openLink(); }

@@ -58,6 +58,7 @@ const Store = (() => {
         priority: [1, 2, 3].includes(t.priority) ? t.priority : (t.important ? 3 : 0),   // 0 follows the tags
         subs: (Array.isArray(t.subs) ? t.subs : []).filter(x => x && typeof x.text === 'string').map(x => ({ id: str(x.id), text: x.text, done: !!x.done })),
         day: Number.isInteger(t.day) ? t.day : 0, series: str(t.series), note: str(t.note),
+        early: [10, 60, 1440].includes(t.early) ? t.early : 0, warned: str(t.warned),
         order: Number.isFinite(t.order) ? t.order : num(t.updated)
       }))
     };
