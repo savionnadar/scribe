@@ -245,7 +245,11 @@
     $('toolbar').hidden = plain;
     $('plain').hidden = !plain;
     $('modeBtn').textContent = plain ? 'Rich text' : 'Plain text';
-    $('pinBtn').textContent = n.pinned ? 'Unpin' : 'Pin';
+    const pinLabel = n.pinned ? 'Unpin note' : 'Pin note';
+    $('pinBtn').title = pinLabel;
+    $('pinBtn').ariaLabel = pinLabel;
+    $('pinBtn').ariaPressed = String(n.pinned);
+    $('pinBtn').classList.toggle('pinned', n.pinned);
     $('noteTags').replaceChildren(...n.tags.map(t => make('span', { className: 'pair' },
       chip(t, { title: 'Change tags', onclick: () => openTags(n) }),
       make('button', { type: 'button', className: 'ghost x', textContent: '×', ariaLabel: 'Remove tag ' + t,
@@ -1114,6 +1118,24 @@
   $('search').oninput = e => { query = e.target.value.trim().toLowerCase(); renderList(); renderTodos(); };
   $('newBtn').onclick = () => { if (view === 'notes') newNote(); else { show(true); $('todoText').focus(); } };
   $('emptyNew').onclick = newNote;
+  document.addEventListener('scribe:import-note', event => {
+    const detail = event.detail || {};
+    const now = Date.now();
+    const labels = [...new Set((detail.tags || []).map(cleanTag).filter(Boolean))];
+    const n = {
+      id: uid(), title: String(detail.title || '').trim() || 'Imported notes',
+      body: String(detail.body || ''), tags: labels, pinned: false, mode: 'rich',
+      updated: now, changed: now, deleted: 0, gone: false
+    };
+    data.notes.push(n);
+    query = $('search').value = '';
+    tag = '';
+    save();
+    setView('notes');
+    openNote(n.id);
+    show(true);
+    renderList();
+  });
 
   $('editor').addEventListener('input', () => {
     const sel = getSelection();

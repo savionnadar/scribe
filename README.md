@@ -4,19 +4,22 @@ A notes and to-do app in plain HTML, CSS and JavaScript. No libraries, no build 
 
 ## Run it
 
-Opening `index.html` works. For real cookies, serve the folder (browsers ignore cookies on file:// pages):
+Set `SARVAM_API_KEY` in `.env`, then run the built-in Node server (Node 18+):
 
-    python3 -m http.server 8000
+    node server.js
 
-Then visit http://localhost:8000. You can also upload the folder to any static host.
+Visit http://localhost:8000. The server keeps the Sarvam key out of browser code and proxies handwritten PDF digitisation. Opening `index.html` or hosting only the static files still works for regular notes, but PDF import requires this server.
 
 ## Files
 
 - `index.html`  page structure
 - `styles.css`  layout and light/dark colours
-- `storage.js`  cookies (preferences) and localStorage (notes, tasks)
-- `editor.js`   the Markdown editor
-- `app.js`      sidebar, search, tags, pins, to-dos, backup
+- `js/storage.js`  cookies (preferences) and localStorage (notes, tasks)
+- `js/editor.js`   the Markdown editor
+- `js/app.js`      sidebar, search, tags, pins, to-dos, backup
+- `js/sarvam.js`   handwritten PDF conversion and review-before-save flow
+- `js/ripple.js`   click ripples for buttons
+- `server.js`   local web server and private Sarvam Doc AI proxy
 
 ## Shortcuts
 
@@ -37,4 +40,4 @@ server, so nothing can wake it once closed: use "+ Calendar" on a task for that.
 
 Tasks by keyboard: arrows move, `Enter` ticks, `Space` selects, `e` edits, `Delete` removes.
 `Ctrl+Click` / `Shift+Click` select several. Right-click or long-press for a menu.
-`Ctrl+\` hides the sidebar. `motion.js` holds the animations.
+`Ctrl+\` hides the sidebar. `js/motion.js` holds the animations.

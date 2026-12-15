@@ -1,6 +1,6 @@
 /* Network first, so updates arrive; the cache is for when you're offline. */
-const CACHE = 'scribe-v16';
-const FILES = ['./', 'index.html', 'styles.css', 'storage.js', 'motion.js', 'editor.js', 'timer.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'scribe-v18';
+const FILES = ['./', 'index.html', 'styles.css', 'js/storage.js', 'js/motion.js', 'js/editor.js', 'js/timer.js', 'js/app.js', 'js/sarvam.js', 'js/ripple.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
