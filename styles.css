@@ -661,13 +661,13 @@ button:disabled:hover { background: none; }
   isolation: isolate;
   overflow: hidden;
   padding: 12px 20px;
-  font: bold 14px Arial, Helvetica, sans-serif;
+  font: 600 14.5px/1.5 var(--font);
   border-radius: 8px;
   user-select: none;
   cursor: pointer;
   border: 0;
   outline: none;
-  letter-spacing: 1.2px;
+  letter-spacing: normal;
   -webkit-backdrop-filter: blur(14px) saturate(155%);
   backdrop-filter: blur(14px) saturate(155%);
   transition: all .3s ease-in-out;
