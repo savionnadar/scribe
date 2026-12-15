@@ -13,6 +13,8 @@
   let currentId = Store.getPref('note', '');
   let todoFilter = Store.getPref('filter', 'all');
   if (!FILTERS.some(f => f[0] === todoFilter)) todoFilter = 'all';
+  const chosenTasks = new Set(), heights = new Map();
+  let bouncing = '', openDay = '', lastRun = null, wasComplete = null;
   let tag = '', query = '', saveTimer = null, undoFn = null, toastTimer = null;
 
   const alive = kind => data[kind].filter(x => !x.deleted && !x.gone);
@@ -115,6 +117,12 @@
 
   function renderList() {
     const list = $('list');
+    const play = Motion.track(list);
+    drawList(list);
+    play();
+  }
+
+  function drawList(list) {
     list.textContent = '';
     const binned = [...data.notes, ...data.todos].filter(x => x.deleted && !x.gone).length;
     $('trashBtn').textContent = 'Recently deleted' + (binned ? ` (${binned})` : '');
@@ -144,9 +152,11 @@
       if (!notes.length) continue;
       list.append(make('h3', { textContent: label }));
       for (const n of notes) {
-        list.append(make('button', { type: 'button', className: 'item' + (n.id === currentId ? ' on' : ''), onclick: () => { openNote(n.id); show(true); } },
+        const item = make('button', { type: 'button', className: 'item' + (n.id === currentId ? ' on' : ''), onclick: () => { openNote(n.id); show(true); } },
           make('strong', {}, ...n.tags.map(dot), n.title || 'Untitled'),
-          make('span', { textContent: preview(n) || 'Empty note' })));
+          make('span', { textContent: preview(n) || 'Empty note' }));
+        item.dataset.id = n.id;
+        list.append(item);
       }
     }
     if (!found.length) list.append(make('p', { className: 'none', textContent: query || tag ? 'Nothing matches that.' : 'No pages yet. Start one above.' }));
@@ -296,16 +306,25 @@
     grip.onpointerdown = e => {
       e.preventDefault();
       const li = grip.closest('li');
+      const grabbed = e.clientY - li.getBoundingClientRect().top;
       li.classList.add('dragging');
       const move = ev => {
+        li.style.transform = '';
         const others = peers(li);
         const after = others.find(x => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
-        if (after) after.before(li); else others.at(-1)?.after(li);
+        const next = after || others.at(-1)?.nextElementSibling || null;
+        if (others.length && next !== li && li.nextElementSibling !== next) {
+          const play = Motion.track($('todos'), li);
+          $('todos').insertBefore(li, next);
+          play();
+        }
+        li.style.transform = `translateY(${ev.clientY - grabbed - li.getBoundingClientRect().top}px) scale(1.02)`;
       };
       const up = () => {
         removeEventListener('pointermove', move);
         removeEventListener('pointerup', up);
         removeEventListener('pointercancel', up);
+        li.style.transform = '';
         saveOrder();
       };
       addEventListener('pointermove', move);
@@ -340,12 +359,36 @@
       const track = make('span', { className: 'col-track' });
       track.style.height = s.all / max * 100 + '%';
       const fill = make('i');
-      fill.style.height = (s.all ? s.done / s.all * 100 : 0) + '%';
+      grow(fill, 'height', 'day:' + iso(s.d), s.all ? s.done / s.all * 100 : 0);
       track.append(fill);
       const text = s.all ? `${s.done}/${s.all}` : '·';
-      return make('li', { className: i === 6 ? 'now' : '', title: `${name}: ${s.done} of ${s.all} points` },
-        make('span', { className: 'val', textContent: text }), make('span', { className: 'col' }, track), make('span', { className: 'day', textContent: name }));
+      const date = iso(s.d);
+      return make('li', { className: i === 6 ? 'now' : '' },
+        make('button', { type: 'button', title: `${name}: ${s.done} of ${s.all} points. Click for details.`, ariaPressed: String(openDay === date),
+          onclick: () => { openDay = openDay === date ? '' : date; renderWeek(); } },
+          make('span', { className: 'val', textContent: text }), make('span', { className: 'col' }, track), make('span', { className: 'day', textContent: name })));
     }));
+    drawDay();
+  }
+
+  /* Bars start where they last were and move to where they belong. */
+  function grow(el, side, key, value) {
+    el.style[side] = (heights.get(key) ?? 0) + '%';
+    heights.set(key, value);
+    requestAnimationFrame(() => requestAnimationFrame(() => { el.style[side] = value + '%'; }));
+  }
+
+  function drawDay() {
+    $('dayDetail').hidden = !openDay;
+    if (!openDay) return;
+    const list = dayTasks(openDay).sort((a, b) => b.done - a.done);
+    const name = new Date(openDay + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' });
+    $('dayDetail').replaceChildren(make('strong', { textContent: name }),
+      make('ul', {}, ...list.map(t => {
+        const finished = t.done && dayOf(t.completed) === openDay;
+        return make('li', { className: finished ? 'was-done' : '' }, make('span', { textContent: finished ? '✓' : '○' }), t.text);
+      })),
+      ...(list.length ? [] : [make('p', { className: 'muted', textContent: 'Nothing on this day.' })]));
   }
 
   /* Days in a row with everything finished. Days with nothing due don't break it. */
@@ -365,12 +408,19 @@
 
   function renderProgress() {
     const run = streak();
+    $('flame').toggleAttribute('hidden', !run);
+    if (lastRun !== null && run > lastRun) Motion.bounce($('flame'));
+    lastRun = run;
     $('streak').textContent = run ? `${run}-day streak of clearing your list` : 'Finish today’s list to start a streak.';
     const date = today();
     const tasks = dayTasks(date);
     const done = finishedOn(tasks, date);
     const percent = tasks.length ? Math.round(points(done) / points(tasks) * 100) : 0;
-    $('percent').textContent = percent + '%';
+    Motion.count($('percent'), percent, '%');
+    const complete = tasks.length > 0 && done.length === tasks.length;
+    $('allDone').hidden = !complete;
+    $('allDone').classList.toggle('write', complete && wasComplete === false);
+    wasComplete = complete;
     $('progressText').textContent = tasks.length
       ? `${done.length} of ${tasks.length} tasks · ${points(done)} of ${points(tasks)} points` + (tag ? ` in ${tag}` : '')
       : 'Nothing on today’s page yet.';
@@ -386,7 +436,7 @@
     $('tagProgress').replaceChildren(...groups.map(([name, list]) => {
       const finished = list.filter(t => t.done).length;
       const fill = make('i');
-      fill.style.width = finished / list.length * 100 + '%';
+      grow(fill, 'width', 'tag:' + name, finished / list.length * 100);
       return make('li', { className: name ? 'c' + tagInfo(name).color : 'plain-tag', title: `${name || 'Untagged'}: ${finished} of ${list.length} done` },
         make('span', { className: 'label' }, make('span', { className: 'dot' }), name || 'untagged'),
         make('span', { className: 'weight', textContent: name ? WEIGHTS[tagInfo(name).weight] : '' }),
@@ -452,7 +502,8 @@
         replaceTag(name, '');
         retag();
       } });
-      return make('li', {}, label, weight, drop, swatches);
+      const priority = make('label', { className: 'weight-field' }, make('span', { textContent: 'Priority' }), weight);
+      return make('li', {}, label, priority, drop, swatches);
     }));
     if (!names.length) $('tagRows').append(make('li', { textContent: 'No tags yet. Add one below.' }));
   }
@@ -551,6 +602,7 @@
       circle, make('span', { textContent: WEIGHTS[level] }));
     button.onclick = () => {
       const next = { 3: 2, 2: 1, 1: 3 }[level];
+      bouncing = t.id;
       changeTodo(t, { priority: next === tagPriority(t) ? 0 : next });   // matching the tags follows them again
     };
     return button;
@@ -600,6 +652,8 @@
     const sizes = {};
     shown.forEach(t => { sizes[groupOf(t)] = (sizes[groupOf(t)] || 0) + 1; });
     const scrolled = $('todos').scrollTop;
+    const focused = document.activeElement?.matches?.('#todos li[data-id]') ? document.activeElement.dataset.id : '';
+    const play = Motion.track($('todos'));
     $('todos').replaceChildren(...shown.map(t => {
       const box = make('input', { type: 'checkbox', checked: t.done, ariaLabel: 'Done: ' + t.text });
       box.onchange = () => {   // let the tick play before the list re-sorts
@@ -630,11 +684,18 @@
         make('button', { type: 'button', className: 'ghost danger del', textContent: '×', ariaLabel: 'Delete task', onclick: () => remove([t], 'Task deleted') }));
       li.dataset.id = t.id;
       li.dataset.group = groupOf(t);
+      li.tabIndex = 0;
+      li.classList.toggle('picked', chosenTasks.has(t.id));
       return li;
     }));
     if (!shown.length) $('todos').append(make('li', { className: 'none', textContent: query || tag ? 'Nothing matches that.' : 'All clear. Enjoy your tea.' }));
     $('todos').querySelectorAll('textarea').forEach(fit);
     $('todos').scrollTop = scrolled;
+    play();
+    if (focused) row(focused)?.focus({ preventScroll: true });
+    if (bouncing) { Motion.bounce(row(bouncing)?.querySelector('.circle')); bouncing = ''; }
+    drawBulk();
+    if (!$('reminders').hidden) drawReminders();   // finished tasks drop off the card
   }
 
   /* ---------- dates typed in words, read from the end of the task ---------- */
@@ -700,6 +761,11 @@
 
   function remove(items, message) {
     if (!items.length) return;
+    const leaving = items.flatMap(x => [...document.querySelectorAll(`#todos li[data-id="${CSS.escape(x.id)}"], #list [data-id="${CSS.escape(x.id)}"]`)]);
+    Motion.fold(leaving.filter(el => el.offsetHeight)).then(() => drop(items, message));
+  }
+
+  function drop(items, message) {
     items.forEach(x => touch(x, { deleted: Date.now() }));
     save(); refresh();
     undoFn = () => {
@@ -755,8 +821,13 @@
   }
 
   function setView(next) {
+    if (next !== 'notes' && $('app').classList.contains('focus')) setFocus(false);
     view = next;
     Store.setPref('view', view);
+    chosenTasks.clear();
+    heights.clear();
+    delete $('percent').dataset.value;
+    $('selbar').hidden = $('ctx').hidden = $('bulk').hidden = true;
     $('app').dataset.view = view;
     all('[data-view]').forEach(b => { b.classList.toggle('on', b.dataset.view === view); b.ariaPressed = String(b.dataset.view === view); });
     $('newBtn').textContent = view === 'notes' ? 'New note' : 'New task';
@@ -884,10 +955,31 @@
   document.addEventListener('click', e => { if (!$('more').contains(e.target)) closeMore(); });
 
   /* ---------- focus mode ---------- */
+  const timer = Timer.create({ notify: systemNotify, open: () => {
+    if (view !== 'notes') setView('notes');
+    if (note()) { show(true); setFocus(true); }
+  } });
+  const root = document.documentElement;
+  const fullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
+  let wasFull = false;
+
   function setFocus(on) {
     $('app').classList.toggle('focus', on);
     $('exitFocus').hidden = !on;
+    timer.show(on);
     if (on) $(note().mode === 'plain' ? 'plain' : 'editor').focus();
+    // Some browsers (iPhone) have no full screen; focus mode still works without it.
+    try {
+      if (on && !fullscreen()) (root.requestFullscreen || root.webkitRequestFullscreen)?.call(root)?.catch(() => {});
+      else if (!on && fullscreen()) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch(() => {});
+    } catch {}
+  }
+  // The browser takes Esc to leave full screen, so leaving full screen leaves focus mode too.
+  for (const type of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(type, () => {
+      if (fullscreen()) wasFull = true;
+      else if (wasFull) { wasFull = false; if ($('app').classList.contains('focus')) setFocus(false); }
+    });
   }
   $('focusBtn').onclick = () => setFocus(true);
   $('exitFocus').onclick = () => setFocus(false);
@@ -974,6 +1066,262 @@
     save(); renderList(); renderTodos();
     $('status').textContent = 'Added to To-do';
   };
+
+  /* ---------- floating things ---------- */
+  function place(el, x, y) {
+    el.hidden = false;
+    el.style.left = Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)) + 'px';
+    el.style.top = Math.max(8, Math.min(y, innerHeight - el.offsetHeight - 8)) + 'px';
+  }
+
+  /* ---------- formatting bar beside highlighted text ---------- */
+  let dragging = false;
+  function drawSelbar() {
+    const sel = getSelection();
+    const range = sel.rangeCount && sel.getRangeAt(0);
+    if (dragging || !range || range.collapsed || view !== 'notes' || $('editor').hidden || !$('editor').contains(range.commonAncestorContainer)) {
+      $('selbar').hidden = true;
+      return;
+    }
+    const box = range.getBoundingClientRect();
+    $('selbar').hidden = false;
+    // Touch screens show their own menu above the text, so sit below it there.
+    const below = matchMedia('(pointer: coarse)').matches || box.top < 70;
+    place($('selbar'), box.left + box.width / 2 - $('selbar').offsetWidth / 2, below ? box.bottom + 10 : box.top - $('selbar').offsetHeight - 8);
+  }
+  document.addEventListener('selectionchange', drawSelbar);
+  $('editor').addEventListener('pointerdown', () => { dragging = true; });
+  addEventListener('pointerup', () => { if (dragging) { dragging = false; drawSelbar(); } });
+  document.querySelector('#noteView .scroll').addEventListener('scroll', drawSelbar);
+  $('selbar').onmousedown = e => e.preventDefault();
+  $('selbar').onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.block) editor.setBlock(b.dataset.block);
+    else if (b.dataset.inline === 'link') openLink();
+    else editor.format(b.dataset.inline);
+    $('selbar').hidden = true;
+  };
+
+  /* ---------- several tasks at once ---------- */
+  let selecting = false, anchorTask = '';
+  const row = id => $('todos').querySelector(`li[data-id="${CSS.escape(id)}"]`);
+  const chosenList = () => alive('todos').filter(t => chosenTasks.has(t.id));
+
+  function markChosen() {
+    $('todos').querySelectorAll('li[data-id]').forEach(li => li.classList.toggle('picked', chosenTasks.has(li.dataset.id)));
+    drawBulk();
+  }
+
+  function choose(id, range) {
+    const ids = [...$('todos').querySelectorAll('li[data-id]')].map(li => li.dataset.id);
+    if (range && anchorTask && ids.includes(anchorTask)) {
+      const [a, b] = [ids.indexOf(anchorTask), ids.indexOf(id)].sort((x, y) => x - y);
+      ids.slice(a, b + 1).forEach(x => chosenTasks.add(x));
+    } else {
+      chosenTasks.has(id) ? chosenTasks.delete(id) : chosenTasks.add(id);
+      anchorTask = id;
+    }
+    markChosen();
+  }
+
+  function stopSelecting() {
+    selecting = false;
+    chosenTasks.clear();
+    markChosen();
+  }
+
+  function drawBulk() {
+    const count = view === 'todos' ? chosenList().length : 0;
+    $('selectBtn').textContent = selecting ? 'Stop selecting' : 'Select';
+    $('todoView').classList.toggle('selecting', selecting || count > 0);
+    $('bulk').hidden = !count;
+    if (!count) return;
+    $('bulkCount').textContent = count + ' selected';
+    const options = (el, title, list) => el.replaceChildren(make('option', { value: '', textContent: title, selected: true, disabled: true }),
+      ...list.map(([value, textContent]) => make('option', { value, textContent })));
+    options($('bulkMove'), 'Move', [['0', 'Today'], ['1', 'Tomorrow'], ['7', 'Next week'], ['none', 'Someday']]);
+    options($('bulkPriority'), 'Priority', [['3', 'High'], ['2', 'Normal'], ['1', 'Low']]);
+    options($('bulkTag'), 'Tag', allTags().map(n => [n, n]));
+  }
+
+  function changeMany(items, changes) {
+    for (const t of items) {
+      const next = typeof changes === 'function' ? changes(t) : { ...changes };
+      if ('done' in next) next.completed = next.done ? Date.now() : 0;
+      const newlyDone = next.done && !t.done;
+      touch(t, next);
+      if (newlyDone && t.repeat) scheduleNext(t);
+    }
+    save(); renderList(); renderTodos();
+  }
+
+  const dayFromNow = days => { const d = new Date(); d.setDate(d.getDate() + days); return iso(d); };
+  const moveTo = value => (value === 'none' ? { due: '', time: '', repeat: '', day: 0 } : { due: dayFromNow(Number(value)), day: 0 });
+
+  $('selectBtn').onclick = () => { if (selecting || chosenTasks.size) stopSelecting(); else { selecting = true; drawBulk(); } };
+  $('bulkDone').onclick = () => { const items = chosenList(); stopSelecting(); changeMany(items, { done: true }); };
+  $('bulkMove').onchange = e => changeMany(chosenList(), moveTo(e.target.value));
+  $('bulkPriority').onchange = e => changeMany(chosenList(), { priority: Number(e.target.value) });
+  $('bulkTag').onchange = e => { const name = e.target.value; tagInfo(name); changeMany(chosenList(), t => ({ tags: [...new Set([...t.tags, name])] })); };
+  $('bulkDelete').onclick = () => { const items = chosenList(); selecting = false; chosenTasks.clear(); drawBulk(); remove(items, `${items.length} tasks deleted`); };
+  $('bulkCancel').onclick = stopSelecting;
+
+  // Ctrl/Cmd-click or Shift-click picks rows; in select mode a plain click does too.
+  const picking = e => selecting || e.ctrlKey || e.metaKey || e.shiftKey;
+  $('todos').addEventListener('mousedown', e => { if (e.target.closest('li[data-id]') && picking(e) && !e.target.closest('.grip')) e.preventDefault(); }, true);
+  $('todos').addEventListener('click', e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li || !picking(e) || e.target.closest('.grip')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    choose(li.dataset.id, e.shiftKey);
+  }, true);
+
+  /* ---------- keyboard: arrows to move, Enter to tick ---------- */
+  $('todos').addEventListener('keydown', e => {
+    const li = e.target;
+    if (!li.matches('li[data-id]')) return;
+    const t = data.todos.find(x => x.id === li.dataset.id);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const next = e.key === 'ArrowDown' ? li.nextElementSibling : li.previousElementSibling;
+      if (next) { next.focus(); if (e.shiftKey) { chosenTasks.add(li.dataset.id); chosenTasks.add(next.dataset.id); markChosen(); } }
+    } else if (e.key === 'Enter') li.querySelector(':scope > input[type=checkbox]').click();
+    else if (e.key === ' ') choose(t.id);
+    else if (e.key === 'e') { const area = li.querySelector('textarea'); area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') {
+      const next = (li.nextElementSibling || li.previousElementSibling)?.dataset.id;
+      remove([t], 'Task deleted');
+      setTimeout(() => next && row(next)?.focus(), 300);
+    } else if (e.key === 'Escape') { stopSelecting(); li.blur(); }
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  addEventListener('keydown', e => {
+    if (view !== 'todos' || document.querySelector('dialog[open]') || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (document.activeElement !== document.body) return;
+    const rows = $('todos').querySelectorAll('li[data-id]');
+    if (rows.length) { e.preventDefault(); rows[e.key === 'ArrowDown' ? 0 : rows.length - 1].focus(); }
+  });
+
+  /* ---------- right-click and long-press menu ---------- */
+  const closeMenu = () => { $('ctx').hidden = true; };
+
+  function openMenu(x, y, entries) {
+    $('ctx').replaceChildren(...entries.map(entry => (entry === '-' ? make('hr') : make('button', {
+      type: 'button', role: 'menuitem', textContent: entry[0], className: entry[2] || '',
+      onclick: () => { closeMenu(); entry[1](); }
+    }))));
+    $('ctx').hidden = true;
+    place($('ctx'), x, y);
+    $('ctx').querySelector('button').focus({ preventScroll: true });
+  }
+
+  function menuFor(target, x, y) {
+    const li = target.closest('#todos li[data-id]');
+    const item = target.closest('#list [data-id]');
+    if (li) {
+      const t = data.todos.find(v => v.id === li.dataset.id);
+      openMenu(x, y, [
+        [t.done ? 'Mark as not done' : 'Mark as done', () => changeMany([t], { done: !t.done })],
+        ['Add a step', () => { stepFor = t.id; renderTodos(); $('todos').querySelector('.step-input')?.focus(); }],
+        ['Tags…', () => openTags(t)],
+        [chosenTasks.has(t.id) ? 'Unselect' : 'Select', () => choose(t.id)],
+        '-',
+        ['Priority: High', () => changeMany([t], { priority: 3 })],
+        ['Priority: Normal', () => changeMany([t], { priority: 2 })],
+        ['Priority: Low', () => changeMany([t], { priority: 1 })],
+        '-',
+        ['Move to today', () => changeMany([t], moveTo('0'))],
+        ['Move to tomorrow', () => changeMany([t], moveTo('1'))],
+        ['Move to someday', () => changeMany([t], moveTo('none'))],
+        '-',
+        ['Delete', () => remove([t], 'Task deleted')]
+      ]);
+      return true;
+    }
+    if (item) {
+      const n = data.notes.find(v => v.id === item.dataset.id);
+      openMenu(x, y, [
+        ['Open', () => { openNote(n.id); show(true); }],
+        [n.pinned ? 'Unpin' : 'Pin', () => { touch(n, { pinned: !n.pinned }); save(); renderList(); if (note()) renderNoteMeta(); }],
+        ['Tags…', () => openTags(n)],
+        ['Duplicate', () => {
+          const now = Date.now();
+          data.notes.push({ ...n, id: uid(), title: (n.title || 'Untitled') + ' copy', tags: [...n.tags], pinned: false, updated: now, changed: now });
+          save(); renderList();
+        }],
+        ['Copy as Markdown', () => navigator.clipboard.writeText((n.title ? '# ' + n.title + '\n\n' : '') + n.body).catch(() => {})],
+        '-',
+        ['Delete', () => remove([n], 'Note moved to Recently deleted')]
+      ]);
+      return true;
+    }
+    return false;
+  }
+
+  document.addEventListener('contextmenu', e => {
+    if (e.target === document.activeElement && e.target.matches('textarea, input[type=text]')) return;   // keep copy and paste
+    if (menuFor(e.target, e.clientX, e.clientY)) e.preventDefault();
+  });
+  // iPhones don't send "contextmenu" for a long press, so time it ourselves.
+  let press = null, swallow = false;
+  const cancelPress = () => { clearTimeout(press?.timer); press = null; };
+  document.addEventListener('pointerdown', e => {
+    swallow = false;
+    if (!$('ctx').hidden && !$('ctx').contains(e.target)) closeMenu();
+    if (e.pointerType !== 'touch' || e.target.closest('input, button.grip, select') || !e.target.closest('#todos li[data-id], #list [data-id]')) return;
+    const { target, clientX: x, clientY: y } = e;
+    press = { x, y, timer: setTimeout(() => { swallow = menuFor(target, x, y); press = null; }, 500) };
+  });
+  document.addEventListener('pointermove', e => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancelPress(); });
+  document.addEventListener('pointerup', cancelPress);
+  document.addEventListener('pointercancel', cancelPress);
+  document.addEventListener('click', e => { if (swallow && !$('ctx').contains(e.target)) { e.preventDefault(); e.stopPropagation(); swallow = false; } }, true);
+  $('ctx').onkeydown = e => {
+    const items = [...$('ctx').querySelectorAll('button')];
+    const at = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') closeMenu();
+    else if (e.key === 'ArrowDown') items[(at + 1) % items.length].focus();
+    else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length].focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  addEventListener('resize', closeMenu);
+
+  /* ---------- sidebar: drag to resize, or tuck away ---------- */
+  function setSide(width, hidden) {
+    const value = Math.min(440, Math.max(230, Number(width) || 300));
+    $('app').style.setProperty('--side-w', value + 'px');
+    $('app').classList.toggle('no-side', hidden);
+    Store.setPref('side', String(value));
+    Store.setPref('sideHidden', hidden ? '1' : '');
+  }
+  const sideWidth = () => Number(Store.getPref('side', '300'));
+  const sideHidden = () => $('app').classList.contains('no-side');
+  $('hideSide').onclick = () => setSide(sideWidth(), true);
+  $('showSide').onclick = () => setSide(sideWidth(), false);
+  $('resizer').onpointerdown = e => {
+    e.preventDefault();
+    $('app').classList.add('resizing');
+    const move = ev => setSide(ev.clientX, ev.clientX < 160);
+    const up = () => {
+      $('app').classList.remove('resizing');
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+      removeEventListener('pointercancel', up);
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', up);
+  };
+  $('resizer').onkeydown = e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setSide(sideWidth() + (e.key === 'ArrowLeft' ? -20 : 20), false); }
+  };
+  addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.code === 'Backslash') { e.preventDefault(); setSide(sideWidth(), !sideHidden()); } });
+  setSide(sideWidth(), Store.getPref('sideHidden', '') === '1');
 
   /* ---------- recently deleted and backup reminder ---------- */
   $('trashBtn').onclick = () => { renderTrash(); $('trash').showModal(); };
