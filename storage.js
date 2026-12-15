@@ -57,7 +57,7 @@ const Store = (() => {
         completed: t.done ? num(t.completed ?? t.changed ?? t.updated) : 0,
         priority: [1, 2, 3].includes(t.priority) ? t.priority : (t.important ? 3 : 0),   // 0 follows the tags
         subs: (Array.isArray(t.subs) ? t.subs : []).filter(x => x && typeof x.text === 'string').map(x => ({ id: str(x.id), text: x.text, done: !!x.done })),
-        day: Number.isInteger(t.day) ? t.day : 0, series: str(t.series),
+        day: Number.isInteger(t.day) ? t.day : 0, series: str(t.series), note: str(t.note),
         order: Number.isFinite(t.order) ? t.order : num(t.updated)
       }))
     };
@@ -91,5 +91,19 @@ const Store = (() => {
     return local.set(KEY, JSON.stringify(data));
   }
 
-  return { KEY, load, clean, merge, save, getPref, setPref };
+  /* Focus time: how long each stretch of focus lasted, keyed by when it began. */
+  const FOCUS_KEY = 'scribe.focus';
+  function focusLog() {
+    try {
+      const raw = JSON.parse(local.get(FOCUS_KEY) ?? '{}');
+      return Object.fromEntries(Object.entries(raw).filter(([at, ms]) => Number(at) > 0 && Number.isFinite(ms) && ms > 0));
+    } catch { return {}; }
+  }
+  function addFocus(entries) {
+    const log = focusLog();
+    for (const [at, ms] of Object.entries(entries ?? {})) if (Number(at) > 0 && Number.isFinite(ms) && ms > (log[at] ?? 0)) log[at] = ms;
+    local.set(FOCUS_KEY, JSON.stringify(log));
+  }
+
+  return { KEY, load, clean, merge, save, getPref, setPref, focusLog, addFocus };
 })();

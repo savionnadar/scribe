@@ -20,7 +20,7 @@
   const alive = kind => data[kind].filter(x => !x.deleted && !x.gone);
   const note = () => alive('notes').find(n => n.id === currentId);
   const touch = (item, changes = {}) => Object.assign(item, changes, { changed: Date.now() });
-  const isBlank = n => !n.title.trim() && !n.body.trim() && !n.pinned;
+  const isBlank = n => !n.title.trim() && !n.body.trim() && !n.pinned && !data.todos.some(t => t.note === n.id && !t.deleted && !t.gone);
 
   /* ---------- tags: a colour and an importance for each name ---------- */
   const COLOURS = ['Blue', 'Orange', 'Aqua', 'Yellow', 'Magenta', 'Green', 'Violet', 'Red'];
@@ -125,7 +125,9 @@
   function drawList(list) {
     list.textContent = '';
     const binned = [...data.notes, ...data.todos].filter(x => x.deleted && !x.gone).length;
-    $('trashBtn').textContent = 'Recently deleted' + (binned ? ` (${binned})` : '');
+    $('trashCount').textContent = binned > 99 ? '99+' : binned;
+    $('trashCount').hidden = !binned;
+    $('trashBtn').title = $('trashBtn').ariaLabel = 'Recently deleted' + (binned ? ` (${binned})` : '');
     const tags = [...new Set(alive(view).flatMap(x => x.tags))].sort();   // only tags used in this view
     if (tag && !tags.includes(tag)) tag = '';
     $('tagFilter').replaceChildren(...tags.map(t => chip(t, {
@@ -204,6 +206,7 @@
       chip(t, { title: 'Change tags', onclick: () => openTags(n) }),
       make('button', { type: 'button', className: 'ghost x', textContent: '×', ariaLabel: 'Remove tag ' + t,
         onclick: () => { edit({ tags: n.tags.filter(x => x !== t) }); renderNoteMeta(); } }))));
+    renderLinked();
     renderCount();
   }
 
@@ -674,6 +677,7 @@
         make('button', { type: 'button', className: 'ghost', textContent: '+ tag', onclick: () => openTags(t) }),
         make('button', { type: 'button', className: 'ghost', textContent: t.subs.length ? `${t.subs.filter(s => s.done).length}/${t.subs.length} steps +` : '+ step',
           onclick: () => { stepFor = t.id; renderTodos(); $('todos').querySelector('.step-input')?.focus(); } }),
+        makeNoteLink(t),
         ...(t.repeat ? [make('span', { className: 'repeat', textContent: '↻ ' + t.repeat })] : []),
         ...(t.due && !t.done ? [make('button', { type: 'button', className: 'ghost', textContent: '+ Calendar', title: 'Save a calendar reminder', onclick: () => toCalendar(t) })] : []));
       const grip = makeGrip(t);
@@ -695,6 +699,7 @@
     if (focused) row(focused)?.focus({ preventScroll: true });
     if (bouncing) { Motion.bounce(row(bouncing)?.querySelector('.circle')); bouncing = ''; }
     drawBulk();
+    renderLinked();
     if (!$('reminders').hidden) drawReminders();   // finished tasks drop off the card
   }
 
@@ -799,7 +804,16 @@
   }
 
   /* ---------- views ---------- */
+  const focused = () => $('app').classList.contains('focus');
+  function drawer(open) {   // in focus mode the sidebar slides over the page
+    $('app').classList.toggle('drawer', open);
+    $('scrim').hidden = !open;
+    $('menuBtn').ariaExpanded = String(open);
+  }
+
   function show(open) {   // phones show one side at a time
+    // Focus mode keeps the page up; choosing something just puts the menu away.
+    if (focused()) { if (open) drawer(false); return; }
     $('app').classList.toggle('open', open);
     // Give the phone's Back button somewhere to go: the list.
     if (open && matchMedia('(max-width: 720px)').matches && !history.state?.page) history.pushState({ page: true }, '');
@@ -821,7 +835,6 @@
   }
 
   function setView(next) {
-    if (next !== 'notes' && $('app').classList.contains('focus')) setFocus(false);
     view = next;
     Store.setPref('view', view);
     chosenTasks.clear();
@@ -861,7 +874,7 @@
   deviceDark.addEventListener('change', applyTheme);
 
   /* ---------- backup ---------- */
-  const backupText = () => JSON.stringify({ app: 'scribe', version: 3, tags: data.tags, notes: data.notes.filter(x => !x.gone), todos: data.todos.filter(x => !x.gone) }, null, 2);
+  const backupText = () => JSON.stringify({ app: 'scribe', version: 4, focus: Store.focusLog(), tags: data.tags, notes: data.notes.filter(x => !x.gone), todos: data.todos.filter(x => !x.gone) }, null, 2);
   function backedUp() { Store.setPref('backup', String(Date.now())); $('nudge').hidden = true; }
   const say = msg => { $('backupMsg').textContent = msg; };
 
@@ -871,6 +884,7 @@
       const parsed = JSON.parse(text);
       if (!['scribe', 'margin'].includes(parsed?.app)) throw new Error();
       incoming = Store.clean(parsed);
+      Store.addFocus(parsed.focus);
     } catch { return say('That is not a Scribe backup. Choose a file made with this app.'); }
     const count = Store.merge(data, incoming);
     save(); openNote(currentId); refresh();
@@ -955,34 +969,225 @@
   document.addEventListener('click', e => { if (!$('more').contains(e.target)) closeMore(); });
 
   /* ---------- focus mode ---------- */
-  const timer = Timer.create({ notify: systemNotify, open: () => {
-    if (view !== 'notes') setView('notes');
-    if (note()) { show(true); setFocus(true); }
-  } });
+  const timer = Timer.create({ notify: systemNotify, open: () => setFocus(true) });
   const root = document.documentElement;
   const fullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const dialogOpen = () => !!document.querySelector('dialog[open]');
   let wasFull = false;
 
   function setFocus(on) {
+    drawer(false);
     $('app').classList.toggle('focus', on);
-    $('exitFocus').hidden = !on;
+    $('focusTools').hidden = !on;
     timer.show(on);
-    if (on) $(note().mode === 'plain' ? 'plain' : 'editor').focus();
+    if (on && view === 'notes' && note()) $(note().mode === 'plain' ? 'plain' : 'editor').focus();
     // Some browsers (iPhone) have no full screen; focus mode still works without it.
     try {
       if (on && !fullscreen()) (root.requestFullscreen || root.webkitRequestFullscreen)?.call(root)?.catch(() => {});
       else if (!on && fullscreen()) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch(() => {});
     } catch {}
   }
-  // The browser takes Esc to leave full screen, so leaving full screen leaves focus mode too.
+  // The browser takes Esc to leave full screen. If nothing was open to close, leave focus mode too.
   for (const type of ['fullscreenchange', 'webkitfullscreenchange']) {
     document.addEventListener(type, () => {
       if (fullscreen()) wasFull = true;
-      else if (wasFull) { wasFull = false; if ($('app').classList.contains('focus')) setFocus(false); }
+      else if (wasFull) {
+        wasFull = false;
+        if ($('app').classList.contains('drawer')) drawer(false);
+        else if (focused() && !dialogOpen()) setFocus(false);
+      }
     });
   }
-  $('focusBtn').onclick = () => setFocus(true);
+  $('focusBtn').onclick = $('todoFocus').onclick = $('sideFocus').onclick = () => setFocus(true);
   $('exitFocus').onclick = () => setFocus(false);
+  $('menuBtn').onclick = () => drawer(!$('app').classList.contains('drawer'));
+  $('scrim').onclick = () => drawer(false);
+
+  /* ---------- links between notes and tasks ---------- */
+  const noteName = n => n.title.trim() || preview(n).slice(0, 30) || 'Untitled';
+  let linking = null;   // { task } picks a note for it; { note } picks tasks for it
+
+  function goToNote(n) {
+    if (view !== 'notes') setView('notes');
+    openNote(n.id);
+    show(true);
+  }
+
+  function goToTask(t) {
+    tag = query = $('search').value = '';
+    todoFilter = 'all';
+    Store.setPref('filter', 'all');
+    setView('todos');
+    show(true);
+    row(t.id)?.scrollIntoView({ block: 'nearest' });
+    row(t.id)?.focus();
+  }
+
+  function makeNoteLink(t) {
+    const n = alive('notes').find(x => x.id === t.note);
+    if (!n) return make('button', { type: 'button', className: 'ghost', textContent: '+ note', title: 'Link a note', onclick: () => openLinker({ task: t }) });
+    return make('span', { className: 'note-link' },
+      make('button', { type: 'button', textContent: '¶ ' + noteName(n), title: 'Open note: ' + noteName(n), onclick: () => goToNote(n) }),
+      make('button', { type: 'button', className: 'ghost', textContent: '⇄', title: 'Change or remove the link', ariaLabel: 'Change linked note for ' + t.text, onclick: () => openLinker({ task: t }) }));
+  }
+
+  function renderLinked() {
+    const n = note();
+    const tasks = n ? alive('todos').filter(t => t.note === n.id).sort(compare) : [];
+    $('linked').hidden = !tasks.length;
+    $('linkedList').replaceChildren(...tasks.map(t => make('li', { className: t.done ? 'done' : '' },
+      make('input', { type: 'checkbox', checked: t.done, ariaLabel: 'Done: ' + t.text, onchange: e => changeTodo(t, { done: e.target.checked }) }),
+      make('button', { type: 'button', className: 'linked-text', textContent: t.text, title: 'Show in To-do', onclick: () => goToTask(t) }),
+      ...(t.due && !t.done ? [make('span', { className: 'due', textContent: new Date(t.due + 'T12:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) })] : []),
+      make('button', { type: 'button', className: 'ghost', textContent: '×', ariaLabel: 'Unlink ' + t.text, onclick: () => { touch(t, { note: '' }); save(); renderTodos(); } }))));
+  }
+
+  function openLinker(target) {
+    linking = target;
+    const forTask = !!target.task;
+    $('linkTitle').textContent = forTask ? 'Link a note' : 'Link a task';
+    $('linkHint').textContent = forTask ? 'For “' + target.task.text + '”' : 'For “' + noteName(target.note) + '”';
+    $('linkFind').value = '';
+    $('linkFind').placeholder = forTask ? 'Search notes, or name a new one' : 'Search tasks, or type a new one';
+    $('unlinkNote').hidden = !(forTask && alive('notes').some(n => n.id === target.task.note));
+    drawChoices();
+    $('linkDialog').showModal();
+  }
+
+  function linkTo(task, noteId) {
+    touch(task, { note: noteId });
+    save(); renderList(); renderTodos();
+    $('linkDialog').close();
+  }
+
+  function createLinked() {
+    const name = $('linkFind').value.trim();
+    const now = Date.now();
+    if (linking.task) {
+      const t = linking.task;
+      const n = { id: uid(), title: name || t.text, body: '', tags: [...t.tags], pinned: false, mode: Store.getPref('mode', 'rich'), updated: now, changed: now, deleted: 0, gone: false };
+      data.notes.push(n);
+      linkTo(t, n.id);
+      goToNote(n);
+    } else if (name) {
+      const n = linking.note;
+      data.todos.push({ id: uid(), text: name, tags: [...n.tags], time: '', due: '', repeat: '', priority: 0, subs: [], reminded: '', done: false, completed: 0, day: 0, series: '', note: n.id, order: now, updated: now, changed: now, deleted: 0, gone: false });
+      save(); renderList(); renderTodos();
+      $('linkDialog').close();
+    } else $('linkFind').focus();
+  }
+
+  function drawChoices() {
+    const forTask = !!linking.task;
+    const find = $('linkFind').value.trim().toLowerCase();
+    const found = forTask
+      ? alive('notes').filter(n => `${n.title} ${n.body}`.toLowerCase().includes(find)).sort((a, b) => b.updated - a.updated)
+      : alive('todos').filter(t => !t.done && t.note !== linking.note.id && t.text.toLowerCase().includes(find)).sort(compare);
+    const fresh = forTask
+      ? `+ New note “${$('linkFind').value.trim() || linking.task.text}”`
+      : (find ? `+ New task “${$('linkFind').value.trim()}”` : '');
+    $('linkResults').replaceChildren(
+      ...(fresh ? [make('li', {}, make('button', { type: 'button', textContent: fresh, onclick: createLinked }))] : []),
+      ...found.slice(0, 30).map(x => make('li', {}, make('button', { type: 'button',
+        textContent: forTask ? noteName(x) : x.text, ariaPressed: String(forTask && linking.task.note === x.id),
+        onclick: () => (forTask ? linkTo(linking.task, x.id) : linkTo(x, linking.note.id)) }))));
+    if (!fresh && !found.length) $('linkResults').append(make('li', { className: 'muted', textContent: 'No open tasks to link. Type to add one.' }));
+  }
+
+  $('linkTask').onclick = () => openLinker({ note: note() });
+  $('linkFind').oninput = drawChoices;
+  $('linkFind').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('linkResults').querySelector('button')?.click(); } };
+  $('unlinkNote').onclick = () => linkTo(linking.task, '');
+  $('closeLink').onclick = () => $('linkDialog').close();
+
+  /* ---------- weekly summary ---------- */
+  let weekBack = 0;
+  const span = ms => { const m = Math.round(ms / 60000); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
+
+  function weekOf(back) {
+    const monday = new Date();
+    monday.setHours(12, 0, 0, 0);
+    monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7 * back);
+    const log = { ...Store.focusLog(), ...timer.running() };
+    const done = data.todos.filter(t => !t.gone && t.done);   // cleared tasks still count
+    return [...Array(7)].map((_, i) => {
+      const date = new Date(monday);
+      date.setDate(date.getDate() + i);
+      const day = iso(date);
+      return {
+        date, day,
+        tasks: done.filter(t => dayOf(t.completed) === day),
+        focus: Object.entries(log).reduce((sum, [at, ms]) => sum + (dayOf(Number(at)) === day ? ms : 0), 0)
+      };
+    });
+  }
+
+  function renderSummary() {
+    const days = weekOf(weekBack), before = weekOf(weekBack + 1);
+    const total = (list, pick) => list.reduce((n, d) => n + pick(d), 0);
+    const short = d => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    $('weekRange').textContent = (weekBack === 0 ? 'This week' : weekBack === 1 ? 'Last week' : 'Week') + ` · ${short(days[0].date)} – ${short(days[6].date)}`;
+    $('weekNext').disabled = weekBack === 0;
+
+    const tile = (label, pick, format) => {
+      const now = total(days, pick), then = total(before, pick);
+      const change = now === then ? 'Same as the week before'
+        : `${format(Math.abs(now - then))} ${now > then ? 'more' : 'less'} than the week before`;
+      return make('div', { className: 'tile' }, make('span', { className: 'eyebrow', textContent: label }),
+        make('strong', { textContent: format(now) }), make('span', { className: 'muted', textContent: change }));
+    };
+    const chart = (title, pick, format) => {
+      const max = Math.max(1, ...days.map(pick));
+      return make('figure', {}, make('figcaption', { className: 'eyebrow', textContent: title }),
+        make('ol', { className: 'bars' }, ...days.map(d => {
+          const bar = make('i');
+          bar.style.height = pick(d) / max * 100 + '%';
+          const name = d.date.toLocaleDateString(undefined, { weekday: 'short' });
+          return make('li', { title: `${name}: ${format(pick(d))}`, className: d.day === today() ? 'now' : '' },
+            make('span', { className: 'val', textContent: pick(d) ? format(pick(d)) : '·' }),
+            make('span', { className: 'col' }, bar), make('span', { textContent: name }));
+        })));
+    };
+    const finished = days.flatMap(d => d.tasks.map(t => [d, t]));
+    $('weekBody').replaceChildren(
+      make('div', { className: 'tiles' }, tile('Tasks finished', d => d.tasks.length, String), tile('Focus time', d => d.focus, span)),
+      chart('Tasks finished each day', d => d.tasks.length, String),
+      chart('Focus time each day', d => d.focus, span),
+      make('p', { className: 'eyebrow', textContent: 'What you finished' }),
+      finished.length
+        ? make('ul', { className: 'finished' }, ...finished.map(([d, t]) => make('li', {},
+            make('span', { className: 'muted', textContent: d.date.toLocaleDateString(undefined, { weekday: 'short' }) }), make('span', { textContent: t.text }))))
+        : make('p', { className: 'muted', textContent: 'Nothing finished in this week yet.' }),
+      make('p', { className: 'muted footnote', textContent: 'Focus time is counted by the timer. Tasks you delete drop out after 30 days.' }));
+  }
+
+  function openWeek() { weekBack = 0; renderSummary(); $('weekDialog').showModal(); }
+  $('weekBtn').onclick = () => { drawer(false); openWeek(); };
+  $('weekPrev').onclick = () => { weekBack++; renderSummary(); };
+  $('weekNext').onclick = () => { if (weekBack) { weekBack--; renderSummary(); } };
+  $('closeWeek').onclick = () => $('weekDialog').close();
+
+  /* ---------- shortcut guide ---------- */
+  const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+  const CTRL = MAC ? '⌘' : 'Ctrl', ALT = MAC ? 'Option' : 'Alt';
+  const SHORTCUTS = [
+    ['Anywhere', [['?  or  ' + CTRL + ' /', 'This guide'], [ALT + ' F', 'Focus mode on or off'], [ALT + ' N', 'New note'], [ALT + ' W', 'Weekly summary'],
+      ['/', 'Search'], [CTRL + ' \\', 'Show or hide the sidebar'], ['Esc', 'Close, or leave focus mode']]],
+    ['Writing', [[CTRL + ' B', 'Bold'], [CTRL + ' I', 'Italic'], [CTRL + ' K', 'Add a link'], ['Tab / Shift Tab', 'Indent or outdent a list'],
+      [CTRL + ' Enter', 'Tick a checklist line'], ['/', 'Insert menu, at the start of a line']]],
+    ['Tasks', [['↑ ↓', 'Move between tasks'], ['Enter', 'Tick or untick'], ['E', 'Edit'], ['Space', 'Select'], ['Shift ↑ ↓', 'Select several'], ['Delete', 'Delete']]]
+  ];
+  $('keysBody').replaceChildren(...SHORTCUTS.map(([title, rows]) => make('section', {},
+    make('p', { className: 'eyebrow', textContent: title }),
+    make('dl', {}, ...rows.flatMap(([keys, what]) => [make('dt', {}, make('kbd', { textContent: keys })), make('dd', { textContent: what })])))));
+  function toggleKeys() {
+    if ($('keysDialog').open) return $('keysDialog').close();
+    if (dialogOpen()) return;
+    drawer(false);
+    $('keysDialog').showModal();
+  }
+  $('keysBtn').onclick = toggleKeys;
+  $('closeKeys').onclick = () => $('keysDialog').close();
 
   /* ---------- slash menu ---------- */
   const COMMANDS = [['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['ul', 'Bulleted list'], ['ol', 'Numbered list'],
@@ -1062,7 +1267,7 @@
     if (!text || !n) return;
     if (alive('todos').some(t => !t.done && t.text === text)) { $('status').textContent = 'Already in To-do'; return; }
     const now = Date.now();
-    data.todos.push({ id: uid(), text, tags: [...n.tags], time: '', due: '', repeat: '', priority: 0, subs: [], reminded: '', done: false, completed: 0, day: 0, series: '', order: now, updated: now, changed: now, deleted: 0, gone: false });
+    data.todos.push({ id: uid(), text, tags: [...n.tags], time: '', due: '', repeat: '', priority: 0, subs: [], reminded: '', done: false, completed: 0, day: 0, series: '', note: n.id, order: now, updated: now, changed: now, deleted: 0, gone: false });
     save(); renderList(); renderTodos();
     $('status').textContent = 'Added to To-do';
   };
@@ -1227,6 +1432,7 @@
         [t.done ? 'Mark as not done' : 'Mark as done', () => changeMany([t], { done: !t.done })],
         ['Add a step', () => { stepFor = t.id; renderTodos(); $('todos').querySelector('.step-input')?.focus(); }],
         ['Tags…', () => openTags(t)],
+        ['Link a note…', () => openLinker({ task: t })],
         [chosenTasks.has(t.id) ? 'Unselect' : 'Select', () => choose(t.id)],
         '-',
         ['Priority: High', () => changeMany([t], { priority: 3 })],
@@ -1404,10 +1610,14 @@
 
   addEventListener('keydown', e => {
     const typing = e.target.closest('input, textarea, [contenteditable="true"]');
-    if (e.key === '/' && !typing) { e.preventDefault(); show(false); $('search').focus(); }
+    if ((e.ctrlKey || e.metaKey) && e.code === 'Slash' || e.key === '?' && !typing) { e.preventDefault(); return toggleKeys(); }
+    if (dialogOpen()) return;   // a dialog handles its own keys
+    if (e.key === '/' && !typing) { e.preventDefault(); if (focused()) drawer(true); else show(false); $('search').focus(); }
     else if (e.altKey && e.code === 'KeyN') { e.preventDefault(); setView('notes'); newNote(); }
-    else if (e.altKey && e.code === 'KeyF' && view === 'notes' && note()) { e.preventDefault(); setFocus(!$('app').classList.contains('focus')); }
-    else if (e.key === 'Escape' && $('app').classList.contains('focus')) setFocus(false);
+    else if (e.altKey && e.code === 'KeyF') { e.preventDefault(); setFocus(!focused()); }
+    else if (e.altKey && e.code === 'KeyW') { e.preventDefault(); openWeek(); }
+    else if (e.key === 'Escape' && $('app').classList.contains('drawer')) drawer(false);
+    else if (e.key === 'Escape' && focused() && !e.defaultPrevented) setFocus(false);
     else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK' && view === 'notes') { e.preventDefault(); openLink(); }
   });
 

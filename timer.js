@@ -79,7 +79,14 @@ const Timer = (() => {
       return finished && s.rounds % 4 === 0 ? 'long' : 'rest';
     }
 
+    // Write down the focus time that has just ended.
+    function bank() {
+      if (s.from && s.phase === 'focus') Store.addFocus({ [s.from]: Math.min(Date.now(), s.end || Date.now()) - s.from });
+      s.from = 0;
+    }
+
     function go(to) {
+      bank();
       clearInterval(tick);
       message = '';
       s.phase = to; s.end = 0; s.left = length(to);
@@ -92,11 +99,12 @@ const Timer = (() => {
       // Sound has to be unlocked by a click.
       try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
       s.end = Date.now() + (s.left || length(s.phase));
+      s.from = s.phase === 'focus' ? Date.now() : 0;
       save(); watch(); draw();
     }
 
     function pause() {
-      s.left = left(); s.end = 0;
+      s.left = left(); bank(); s.end = 0;
       clearInterval(tick);
       save(); draw();
     }
@@ -132,7 +140,8 @@ const Timer = (() => {
     if (s.end) { if (left()) watch(); else finish(); }
     draw();
 
-    return { show(on) { inFocus = on; draw(); } };
+    const running = () => (s.end && s.from && s.phase === 'focus' ? { [s.from]: Math.min(Date.now(), s.end) - s.from } : {});
+    return { show(on) { inFocus = on; draw(); }, running };
   }
 
   return { create };

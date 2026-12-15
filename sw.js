@@ -1,5 +1,5 @@
 /* Network first, so updates arrive; the cache is for when you're offline. */
-const CACHE = 'scribe-v9';
+const CACHE = 'scribe-v11';
 const FILES = ['./', 'index.html', 'styles.css', 'storage.js', 'motion.js', 'editor.js', 'timer.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
